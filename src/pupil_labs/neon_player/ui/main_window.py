@@ -23,6 +23,7 @@ from PySide6.QtGui import (
     QMouseEvent,
     QPalette,
     QPixmap,
+    QShortcut,
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
@@ -33,6 +34,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMenu,
     QMenuBar,
@@ -153,6 +155,22 @@ class RecentWidget(QWidget):
         self.table.cellClicked.connect(self.on_table_cell_clicked)
         self.table.cellActivated.connect(self.on_table_cell_clicked)
 
+        self.search_input = QLineEdit(self)
+        self.search_input.setPlaceholderText(
+            "Search recording name, wearer or path (/ to focus)"
+        )
+        self.search_input.setClearButtonEnabled(True)
+        self.search_input.textChanged.connect(self.filter_recordings)
+        self.search_input.returnPressed.connect(self.table.setFocus)
+        search_shortcut = QShortcut("/", self.table)
+        search_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        search_shortcut.activated.connect(self.search_input.setFocus)
+        search_shortcut.activated.connect(self.search_input.selectAll)
+        clear_search = QShortcut("Escape", self)
+        clear_search.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        clear_search.activated.connect(self.search_input.clear)
+        clear_search.activated.connect(self.table.setFocus)
+
         horiz_header = self.table.horizontalHeader()
         horiz_header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         horiz_header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
@@ -172,6 +190,7 @@ class RecentWidget(QWidget):
         layout.setContentsMargins(50, 50, 50, 50)
         layout.addWidget(self.back_button, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addLayout(title_layout)
+        layout.addWidget(self.search_input)
         layout.addWidget(self.empty_history_label)
         layout.addWidget(self.table)
 
@@ -227,6 +246,26 @@ class RecentWidget(QWidget):
 
         self.table.setSortingEnabled(True)
         self.table.sortByColumn(2, Qt.SortOrder.DescendingOrder)
+        self.filter_recordings()
+
+    def filter_recordings(self) -> None:
+        query = self.search_input.text().strip().casefold()
+        for row in range(self.table.rowCount()):
+            matches = any(
+                query in item.text().casefold()
+                for column in (0, 1, 4)
+                if (item := self.table.item(row, column)) is not None
+            )
+            self.table.setRowHidden(row, not matches)
+        first_match = next(
+            (
+                row
+                for row in range(self.table.rowCount())
+                if not self.table.isRowHidden(row)
+            ),
+            -1,
+        )
+        self.table.setCurrentCell(first_match, 0)
 
     def on_table_cell_clicked(self, row: int, _column: int) -> None:
         item = self.table.item(row, 0)
@@ -571,7 +610,6 @@ class MainWindow(QMainWindow):
         self.recent_widget.update_recent_recordings()
         self.greeting_switcher.setCurrentIndex(2)
         if self.recent_widget.table.rowCount():
-            self.recent_widget.table.setCurrentCell(0, 0)
             self.recent_widget.table.setFocus()
 
     def on_show_splash_action(self) -> None:
