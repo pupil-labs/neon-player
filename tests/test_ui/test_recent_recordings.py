@@ -67,6 +67,11 @@ def test_recent_search_fields(
         if not recent.table.isRowHidden(row)
     ] == rows
     assert recent.table.currentRow() == (rows[0] if rows else -1)
+    assert recent.result_label.text() == f"{len(rows)} of 3 recordings"
+    assert recent.empty_history_label.isVisible() == (not rows)
+    assert recent.table.isVisible() == bool(rows)
+    if not rows:
+        assert "No matching recordings" in recent.empty_history_label.text()
 
 
 def test_recent_search_navigation_and_clear(
@@ -107,8 +112,7 @@ def test_recent_search_navigation_and_clear(
 def test_recent_search_survives_refresh_and_sort(recent_window: MainWindow) -> None:
     recent = recent_window.recent_widget
     recent.search_input.setText("Bob")
-    recent_window.on_show_splash_action()
-    recent_window.on_show_recent_action()
+    recent.update_recent_recordings()
     assert recent.table.currentRow() == 1
     assert recent.table.isRowHidden(0)
     recent.table.sortByColumn(0, Qt.SortOrder.AscendingOrder)
@@ -121,6 +125,52 @@ def test_recent_search_survives_refresh_and_sort(recent_window: MainWindow) -> N
     assert recent.table.item(recent.table.currentRow(), 0).text() == "Studio"
 
 
+@pytest.mark.parametrize("query", ["Bob", "absent"])
+def test_recent_search_cleared_on_reopen(recent_window: MainWindow, query: str) -> None:
+    recent = recent_window.recent_widget
+    recent.search_input.setText(query)
+    recent_window.on_show_splash_action()
+    recent_window.on_show_recent_action()
+    assert recent.search_input.text() == ""
+    assert recent.result_label.text() == "3 recordings"
+    assert all(not recent.table.isRowHidden(row) for row in range(3))
+    assert recent.table.currentRow() == 0
+    assert recent.table.hasFocus()
+    assert not recent.empty_history_label.isVisible()
+
+
+@pytest.mark.parametrize("activation", ["keyboard", "mouse"])
+def test_recent_search_cleared_after_opening(
+    qtbot: QtBot,
+    qapp: MockNeonPlayerApp,
+    recent_window: MainWindow,
+    tmp_path: Path,
+    activation: str,
+) -> None:
+    recent = recent_window.recent_widget
+    recent.search_input.setText("Bob")
+
+    def open_recording(_path: Path) -> None:
+        # The offscreen Qt backend cannot render the OpenGL video widget.
+        recent_window.hide()
+        recent_window.on_recording_opened()
+
+    with patch.object(qapp, "load", side_effect=open_recording) as load:
+        if activation == "keyboard":
+            qtbot.keyClick(recent.table, Qt.Key.Key_Return)
+        else:
+            item = recent.table.item(1, 0)
+            qtbot.mouseClick(
+                recent.table.viewport(),
+                Qt.MouseButton.LeftButton,
+                pos=recent.table.visualItemRect(item).center(),
+            )
+    load.assert_called_once_with(tmp_path / "folder-1")
+    assert recent_window.greeting_switcher.currentWidget() is recent_window.video_widget
+    assert recent.search_input.text() == ""
+    assert all(not recent.table.isRowHidden(row) for row in range(3))
+
+
 def test_recent_search_empty_history(
     qtbot: QtBot, qapp: MockNeonPlayerApp, recent_window: MainWindow
 ) -> None:
@@ -129,6 +179,11 @@ def test_recent_search_empty_history(
     recent.update_recent_recordings()
     recent.search_input.setText("anything")
     assert recent.empty_history_label.isVisible()
+    assert (
+        recent.empty_history_label.text()
+        == "Recently opened recordings will appear here."
+    )
+    assert recent.result_label.text() == "0 of 0 recordings"
     with patch.object(qapp, "load") as load:
         qtbot.keyClick(recent.search_input, Qt.Key.Key_Return)
     load.assert_not_called()

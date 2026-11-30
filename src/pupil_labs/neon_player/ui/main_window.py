@@ -113,7 +113,22 @@ class RecentWidget(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("RecentWidget")
-        self.setStyleSheet("#content { background: #000000; }")
+        self.setStyleSheet("""
+            #content { background: #000000; }
+            #RecordingSearch {
+                font-size: 15pt;
+                color: #ededef;
+                background: #111315;
+                border: 1px solid #393b42;
+                border-radius: 8px;
+                padding: 12px 16px;
+                min-height: 26px;
+            }
+            #RecordingSearch:focus { border-color: #6d7be0; }
+            QTableWidget { font-size: 12pt; }
+            QTableWidget::item:selected { background: #23263b; }
+            QHeaderView::section { font-size: 11pt; }
+        """)
 
         self.back_button = QPushButton(" Back")
         self.back_button.setObjectName("BackButton")
@@ -156,9 +171,9 @@ class RecentWidget(QWidget):
         self.table.cellActivated.connect(self.on_table_cell_clicked)
 
         self.search_input = QLineEdit(self)
-        self.search_input.setPlaceholderText(
-            "Search recording name, wearer or path (/ to focus)"
-        )
+        self.search_input.setObjectName("RecordingSearch")
+        self.search_input.setAccessibleName("Search recent recordings")
+        self.search_input.setPlaceholderText("Search recording name, wearer or path…")
         self.search_input.setClearButtonEnabled(True)
         self.search_input.textChanged.connect(self.filter_recordings)
         self.search_input.returnPressed.connect(self.table.setFocus)
@@ -170,6 +185,14 @@ class RecentWidget(QWidget):
         clear_search.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         clear_search.activated.connect(self.search_input.clear)
         clear_search.activated.connect(self.table.setFocus)
+
+        self.result_label = QLabel()
+        search_details = QHBoxLayout()
+        search_details.addWidget(self.result_label)
+        search_details.addStretch()
+        search_details.addWidget(
+            QLabel("/  Search    ↑/↓ or j/k  Navigate    Enter  Select    Esc  Clear")
+        )
 
         horiz_header = self.table.horizontalHeader()
         horiz_header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
@@ -188,9 +211,11 @@ class RecentWidget(QWidget):
 
         layout = QVBoxLayout(self.container)
         layout.setContentsMargins(50, 50, 50, 50)
+        layout.setSpacing(16)
         layout.addWidget(self.back_button, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addLayout(title_layout)
         layout.addWidget(self.search_input)
+        layout.addLayout(search_details)
         layout.addWidget(self.empty_history_label)
         layout.addWidget(self.table)
 
@@ -211,12 +236,9 @@ class RecentWidget(QWidget):
         self.table.setRowCount(len(recent))
 
         if not recent:
-            self.table.setVisible(False)
-            self.empty_history_label.setVisible(True)
+            self.filter_recordings()
             return
 
-        self.empty_history_label.setVisible(False)
-        self.table.setVisible(True)
         for row, (path, info) in enumerate(recent):
             item_name = QTableWidgetItem(info["name"])
             item_name.setData(Qt.ItemDataRole.UserRole, path)
@@ -235,7 +257,7 @@ class RecentWidget(QWidget):
             item_recorded.setForeground(QColor("#ededef"))
 
             item_path = QTableWidgetItem(path)
-            item_path.setForeground(QColor("#666"))
+            item_path.setForeground(QColor("#929199"))
             item_path.setToolTip(path)
 
             self.table.setItem(row, 0, item_name)
@@ -257,15 +279,25 @@ class RecentWidget(QWidget):
                 if (item := self.table.item(row, column)) is not None
             )
             self.table.setRowHidden(row, not matches)
-        first_match = next(
-            (
-                row
-                for row in range(self.table.rowCount())
-                if not self.table.isRowHidden(row)
-            ),
-            -1,
+        visible_rows = [
+            row
+            for row in range(self.table.rowCount())
+            if not self.table.isRowHidden(row)
+        ]
+        self.table.setCurrentCell(visible_rows[0] if visible_rows else -1, 0)
+        total = self.table.rowCount()
+        self.result_label.setText(
+            f"{len(visible_rows)} of {total} recordings"
+            if query
+            else f"{total} recordings"
         )
-        self.table.setCurrentCell(first_match, 0)
+        self.empty_history_label.setText(
+            "No matching recordings.\nTry a different search, or press Esc to clear."
+            if total
+            else "Recently opened recordings will appear here."
+        )
+        self.empty_history_label.setVisible(not visible_rows)
+        self.table.setVisible(bool(visible_rows))
 
     def on_table_cell_clicked(self, row: int, _column: int) -> None:
         item = self.table.item(row, 0)
@@ -591,6 +623,7 @@ class MainWindow(QMainWindow):
         app.settings.last_displayed_update_version = self.update_pill.version_tag
 
     def on_recording_opened(self) -> None:
+        self.recent_widget.search_input.clear()
         self.greeting_switcher.setCurrentIndex(1)
         self.timeline_dock.show()
         self.settings_dock.show()
@@ -607,6 +640,7 @@ class MainWindow(QMainWindow):
             self.statusBar().hide()
 
     def on_show_recent_action(self) -> None:
+        self.recent_widget.search_input.clear()
         self.recent_widget.update_recent_recordings()
         self.greeting_switcher.setCurrentIndex(2)
         if self.recent_widget.table.rowCount():
