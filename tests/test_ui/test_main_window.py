@@ -1,11 +1,14 @@
 import logging
 import threading
+from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from PySide6.QtCore import Qt, QThread
 from PySide6.QtWidgets import QLabel, QMainWindow, QMenu
 from pytestqt.qtbot import QtBot
 
+from pupil_labs.neon_player.history import RecordingHistory
 from pupil_labs.neon_player.ui.main_window import MainWindow, StatusBarLogHandler
 from tests.conftest import MockNeonPlayerApp
 
@@ -44,6 +47,89 @@ def test_main_window_dismissed_update_records_version(
 
     assert main_window.update_pill.isHidden()
     assert qapp.settings.last_displayed_update_version == "7.0.0"
+
+
+@pytest.mark.parametrize(
+    ("keys", "enter"),
+    [
+        (
+            (Qt.Key.Key_Down, Qt.Key.Key_Up, Qt.Key.Key_Right, Qt.Key.Key_Left),
+            Qt.Key.Key_Return,
+        ),
+        ((Qt.Key.Key_J, Qt.Key.Key_K, Qt.Key.Key_L, Qt.Key.Key_H), Qt.Key.Key_Enter),
+    ],
+)
+def test_recent_recordings_keyboard_navigation(
+    qtbot: QtBot,
+    qapp: MockNeonPlayerApp,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    keys: tuple[Qt.Key, ...],
+    enter: Qt.Key,
+) -> None:
+    paths = [tmp_path / str(i) for i in range(3)]
+    for path in paths:
+        path.mkdir()
+    history = RecordingHistory.from_dict(
+        {
+            str(path): {"name": path.name, "last_opened": f"2026-01-0{i + 1}"}
+            for i, path in enumerate(paths)
+        }
+    )
+    monkeypatch.setattr(qapp, "recording_history", history)
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+    window.activateWindow()
+    window.splash_widget.browse_button.setFocus()
+    qtbot.waitUntil(window.isActiveWindow)
+
+    qtbot.keyClick(qapp.focusWidget(), Qt.Key.Key_R)
+    assert window.greeting_switcher.currentWidget() is window.recent_widget
+    table = window.recent_widget.table
+    assert table.hasFocus()
+    assert table.currentRow() == 0
+
+    down, up, right, left = keys
+    for key, row, column in (
+        (up, 0, 0),
+        (down, 1, 0),
+        (up, 0, 0),
+        (right, 0, 1),
+        (left, 0, 0),
+        (down, 1, 0),
+    ):
+        qtbot.keyClick(table, key)
+        assert (table.currentRow(), table.currentColumn()) == (row, column)
+
+    with patch.object(qapp, "load") as load:
+        qtbot.keyClick(table, enter)
+    load.assert_called_once_with(paths[1])
+
+    # R must not reset selection while browsing the list.
+    qtbot.keyClick(table, Qt.Key.Key_R)
+    assert table.currentRow() == 1
+
+
+def test_recent_recordings_keyboard_empty_history(
+    qtbot: QtBot,
+    qapp: MockNeonPlayerApp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(qapp, "recording_history", RecordingHistory())
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+    window.activateWindow()
+    window.splash_widget.recent_button.setFocus()
+    qtbot.waitUntil(window.isActiveWindow)
+
+    with patch.object(qapp, "load") as load:
+        qtbot.keyClick(qapp.focusWidget(), Qt.Key.Key_R)
+        assert window.greeting_switcher.currentWidget() is window.recent_widget
+        assert window.recent_widget.empty_history_label.isVisible()
+        qtbot.keyClick(qapp.focusWidget(), Qt.Key.Key_Return)
+    load.assert_not_called()
 
 
 def test_menu_lookup_keeps_missing_and_existing_menus_distinct(qtbot: QtBot) -> None:

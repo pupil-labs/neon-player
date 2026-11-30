@@ -19,6 +19,7 @@ from PySide6.QtGui import (
     QDragEnterEvent,
     QDropEvent,
     QIcon,
+    QKeyEvent,
     QMouseEvent,
     QPalette,
     QPixmap,
@@ -84,10 +85,26 @@ class HoverRowTable(QTableWidget):
         super().wheelEvent(event)
 
     def leaveEvent(self, event: QEvent) -> None:
-        self.clearSelection()
-        self.setCurrentCell(-1, -1)
+        if not self.hasFocus():
+            self.clearSelection()
+            self.setCurrentCell(-1, -1)
         self.setCursor(Qt.CursorShape.ArrowCursor)
         super().leaveEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if self.currentRow() >= 0:
+                self.cellActivated.emit(self.currentRow(), self.currentColumn())
+            return
+        vim_keys: dict[int, Qt.Key] = {
+            Qt.Key.Key_H: Qt.Key.Key_Left,
+            Qt.Key.Key_J: Qt.Key.Key_Down,
+            Qt.Key.Key_K: Qt.Key.Key_Up,
+            Qt.Key.Key_L: Qt.Key.Key_Right,
+        }
+        if event.key() in vim_keys and not event.modifiers():
+            event = QKeyEvent(event.type(), vim_keys[event.key()], event.modifiers())
+        super().keyPressEvent(event)
 
 
 class RecentWidget(QWidget):
@@ -119,7 +136,7 @@ class RecentWidget(QWidget):
 
         self.table = HoverRowTable(self)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.table.setShowGrid(False)
         self.table.setWordWrap(False)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -134,6 +151,7 @@ class RecentWidget(QWidget):
             ]
         )
         self.table.cellClicked.connect(self.on_table_cell_clicked)
+        self.table.cellActivated.connect(self.on_table_cell_clicked)
 
         horiz_header = self.table.horizontalHeader()
         horiz_header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
@@ -171,6 +189,7 @@ class RecentWidget(QWidget):
 
         self.table.setSortingEnabled(False)
         self.table.clearContents()
+        self.table.setRowCount(len(recent))
 
         if not recent:
             self.table.setVisible(False)
@@ -179,7 +198,6 @@ class RecentWidget(QWidget):
 
         self.empty_history_label.setVisible(False)
         self.table.setVisible(True)
-        self.table.setRowCount(len(recent))
         for row, (path, info) in enumerate(recent):
             item_name = QTableWidgetItem(info["name"])
             item_name.setData(Qt.ItemDataRole.UserRole, path)
@@ -552,6 +570,9 @@ class MainWindow(QMainWindow):
     def on_show_recent_action(self) -> None:
         self.recent_widget.update_recent_recordings()
         self.greeting_switcher.setCurrentIndex(2)
+        if self.recent_widget.table.rowCount():
+            self.recent_widget.table.setCurrentCell(0, 0)
+            self.recent_widget.table.setFocus()
 
     def on_show_splash_action(self) -> None:
         self.greeting_switcher.setCurrentIndex(0)
