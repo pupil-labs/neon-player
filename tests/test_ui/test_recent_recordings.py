@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -33,10 +34,11 @@ def recent_window(
     )
     window = MainWindow()
     qtbot.addWidget(window)
-    window.show()
-    window.activateWindow()
+    with qtbot.waitExposed(window):
+        window.show()
+    qapp.setActiveWindow(window)
     window.on_show_recent_action()
-    qtbot.waitUntil(window.isActiveWindow)
+    qtbot.waitUntil(window.recent_widget.table.hasFocus)
     return window
 
 
@@ -45,7 +47,7 @@ def recent_window(
     [
         (" sTuDio ", [1]),
         ("bOB", [1]),
-        ("/FOLDER-1", [1]),
+        (f"{os.sep}FOLDER-1", [1]),
         ("forest", [0, 2]),
         ("2026-01", []),
         ("no match", []),

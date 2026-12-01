@@ -52,11 +52,8 @@ def test_main_window_dismissed_update_records_version(
 @pytest.mark.parametrize(
     ("keys", "enter"),
     [
-        (
-            (Qt.Key.Key_Down, Qt.Key.Key_Up, Qt.Key.Key_Right, Qt.Key.Key_Left),
-            Qt.Key.Key_Return,
-        ),
-        ((Qt.Key.Key_J, Qt.Key.Key_K, Qt.Key.Key_L, Qt.Key.Key_H), Qt.Key.Key_Enter),
+        ((Qt.Key.Key_Down, Qt.Key.Key_Up), Qt.Key.Key_Return),
+        ((Qt.Key.Key_J, Qt.Key.Key_K), Qt.Key.Key_Enter),
     ],
 )
 def test_recent_recordings_keyboard_navigation(
@@ -79,28 +76,23 @@ def test_recent_recordings_keyboard_navigation(
     monkeypatch.setattr(qapp, "recording_history", history)
     window = MainWindow()
     qtbot.addWidget(window)
-    window.show()
-    window.activateWindow()
-    window.splash_widget.browse_button.setFocus()
-    qtbot.waitUntil(window.isActiveWindow)
+    with qtbot.waitExposed(window):
+        window.show()
+    qapp.setActiveWindow(window)
+    button = window.splash_widget.browse_button
+    button.setFocus()
+    qtbot.waitUntil(button.hasFocus)
 
-    qtbot.keyClick(qapp.focusWidget(), Qt.Key.Key_R)
+    qtbot.keyClick(button, Qt.Key.Key_R)
     assert window.greeting_switcher.currentWidget() is window.recent_widget
     table = window.recent_widget.table
     assert table.hasFocus()
     assert table.currentRow() == 0
 
-    down, up, right, left = keys
-    for key, row, column in (
-        (up, 0, 0),
-        (down, 1, 0),
-        (up, 0, 0),
-        (right, 0, 1),
-        (left, 0, 0),
-        (down, 1, 0),
-    ):
+    down, up = keys
+    for key, row in ((up, 0), (down, 1), (up, 0), (down, 1)):
         qtbot.keyClick(table, key)
-        assert (table.currentRow(), table.currentColumn()) == (row, column)
+        assert table.currentRow() == row
 
     with patch.object(qapp, "load") as load:
         qtbot.keyClick(table, enter)
@@ -119,13 +111,15 @@ def test_recent_recordings_keyboard_empty_history(
     monkeypatch.setattr(qapp, "recording_history", RecordingHistory())
     window = MainWindow()
     qtbot.addWidget(window)
-    window.show()
-    window.activateWindow()
-    window.splash_widget.recent_button.setFocus()
-    qtbot.waitUntil(window.isActiveWindow)
+    with qtbot.waitExposed(window):
+        window.show()
+    qapp.setActiveWindow(window)
+    button = window.splash_widget.recent_button
+    button.setFocus()
+    qtbot.waitUntil(button.hasFocus)
 
     with patch.object(qapp, "load") as load:
-        qtbot.keyClick(qapp.focusWidget(), Qt.Key.Key_R)
+        qtbot.keyClick(button, Qt.Key.Key_R)
         assert window.greeting_switcher.currentWidget() is window.recent_widget
         assert window.recent_widget.empty_history_label.isVisible()
         qtbot.keyClick(qapp.focusWidget(), Qt.Key.Key_Return)

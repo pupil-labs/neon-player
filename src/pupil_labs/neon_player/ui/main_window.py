@@ -99,10 +99,8 @@ class HoverRowTable(QTableWidget):
                 self.cellActivated.emit(self.currentRow(), self.currentColumn())
             return
         vim_keys: dict[int, Qt.Key] = {
-            Qt.Key.Key_H: Qt.Key.Key_Left,
             Qt.Key.Key_J: Qt.Key.Key_Down,
             Qt.Key.Key_K: Qt.Key.Key_Up,
-            Qt.Key.Key_L: Qt.Key.Key_Right,
         }
         if event.key() in vim_keys and not event.modifiers():
             event = QKeyEvent(event.type(), vim_keys[event.key()], event.modifiers())
@@ -191,7 +189,7 @@ class RecentWidget(QWidget):
         search_details.addWidget(self.result_label)
         search_details.addStretch()
         search_details.addWidget(
-            QLabel("/  Search    ↑/↓ or j/k  Navigate    Enter  Select    Esc  Clear")
+            QLabel("/  Search    ↓/j  Down    ↑/k  Up    Enter  Select    Esc  Clear")
         )
 
         horiz_header = self.table.horizontalHeader()
