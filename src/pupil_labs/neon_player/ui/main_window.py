@@ -209,11 +209,11 @@ class RecentWidget(QWidget):
 
         layout = QVBoxLayout(self.container)
         layout.setContentsMargins(50, 50, 50, 50)
-        layout.setSpacing(16)
         layout.addWidget(self.back_button, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addLayout(title_layout)
         layout.addWidget(self.search_input)
         layout.addLayout(search_details)
+        layout.addSpacing(16)
         layout.addWidget(self.empty_history_label)
         layout.addWidget(self.table)
 
