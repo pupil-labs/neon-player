@@ -2714,7 +2714,7 @@ and later <a class="autorefs autorefs-internal" title="            enable_plot_s
         <span class="bp">self</span><span class="o">.</span><span class="n">timestamps_plot</span><span class="o">.</span><span class="n">getViewBox</span><span class="p">(),</span>
     <span class="p">)</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">main_layout</span><span class="o">.</span><span class="n">insertWidget</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">pinned_axis</span><span class="p">)</span>
-    <span class="n">QTimer</span><span class="o">.</span><span class="n">singleShot</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sync_pinned_axis_geometry</span><span class="p">)</span>
+    <span class="n">QTimer</span><span class="o">.</span><span class="n">singleShot</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sync_pinned_axis_geometry</span><span class="p">)</span>
 
     <span class="bp">self</span><span class="o">.</span><span class="n">playhead</span> <span class="o">=</span> <span class="n">PlayHead</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">timestamps_plot</span><span class="p">,</span> <span class="n">parent</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">graphics_view</span><span class="p">)</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">playhead</span><span class="o">.</span><span class="n">hide</span><span class="p">()</span>
@@ -2995,7 +2995,7 @@ updated while hovering a nearby data point.</p>
 
     <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">plot_sorting_enabled</span><span class="p">:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">sort_plots</span><span class="p">()</span>
-    <span class="n">QTimer</span><span class="o">.</span><span class="n">singleShot</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sync_pinned_axis_geometry</span><span class="p">)</span>
+    <span class="n">QTimer</span><span class="o">.</span><span class="n">singleShot</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sync_pinned_axis_geometry</span><span class="p">)</span>
 
     <span class="k">return</span> <span class="n">plot_item</span>
 </code></pre></div></td></tr></table></div>
@@ -3604,7 +3604,7 @@ values control the bar colors when supplied.</p>
 
     <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">plot_sorting_enabled</span><span class="p">:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">sort_plots</span><span class="p">()</span>
-    <span class="n">QTimer</span><span class="o">.</span><span class="n">singleShot</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sync_pinned_axis_geometry</span><span class="p">)</span>
+    <span class="n">QTimer</span><span class="o">.</span><span class="n">singleShot</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sync_pinned_axis_geometry</span><span class="p">)</span>
 
     <span class="k">return</span> <span class="n">plot_widget</span>
 </code></pre></div></td></tr></table></div>
@@ -3952,7 +3952,7 @@ did not exist and was not created.</p>
 
     <span class="bp">self</span><span class="o">.</span><span class="n">graphics_layout</span><span class="o">.</span><span class="n">addItem</span><span class="p">(</span><span class="n">legend_container</span><span class="p">,</span> <span class="n">row</span><span class="o">=</span><span class="n">row</span><span class="p">,</span> <span class="n">col</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">graphics_layout</span><span class="o">.</span><span class="n">addItem</span><span class="p">(</span><span class="n">plot_item</span><span class="p">,</span> <span class="n">row</span><span class="o">=</span><span class="n">row</span><span class="p">,</span> <span class="n">col</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
-    <span class="n">QTimer</span><span class="o">.</span><span class="n">singleShot</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sync_pinned_axis_geometry</span><span class="p">)</span>
+    <span class="n">QTimer</span><span class="o">.</span><span class="n">singleShot</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sync_pinned_axis_geometry</span><span class="p">)</span>
 
     <span class="n">plot_item</span><span class="o">.</span><span class="n">setMouseEnabled</span><span class="p">(</span><span class="n">x</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">y</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
     <span class="n">plot_item</span><span class="o">.</span><span class="n">hideButtons</span><span class="p">()</span>
@@ -4165,7 +4165,7 @@ did not exist and was not created.</p>
 
     <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">plot_sorting_enabled</span><span class="p">:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">sort_plots</span><span class="p">()</span>
-    <span class="n">QTimer</span><span class="o">.</span><span class="n">singleShot</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sync_pinned_axis_geometry</span><span class="p">)</span>
+    <span class="n">QTimer</span><span class="o">.</span><span class="n">singleShot</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sync_pinned_axis_geometry</span><span class="p">)</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>
