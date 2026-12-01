@@ -31,7 +31,7 @@ def create_recording_metadata(path: Path, recording: NeonRecording) -> dict[str,
 class RecordingHistory(QObject):
     changed = Signal()
 
-    def __init__(self, capacity: int = 10) -> None:
+    def __init__(self, capacity: int = 50) -> None:
         super().__init__()
         self._recent_recordings: OrderedDict[str, dict[str, str]] = OrderedDict()
         self.capacity: int = capacity
