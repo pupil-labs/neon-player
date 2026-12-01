@@ -4,7 +4,7 @@ import numpy as np
 import pyqtgraph as pg
 import pytest
 from pupil_labs.neon_recording import NeonRecording
-from PySide6.QtCore import QEvent, QPoint, QPointF
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF
 from PySide6.QtGui import QBrush, QColor, QCursor, QPen
 from PySide6.QtWidgets import QWidget
 from pytestqt.qtbot import QtBot
@@ -103,6 +103,22 @@ def test_resolve_bar_colors_falls_back_to_viridis(color_arg: str) -> None:
 
     assert [pen.color() for pen in pens] == expected
     assert [brush.color() for brush in brushes] == expected
+
+
+def test_pending_geometry_sync_is_cancelled_when_timeline_is_destroyed(
+    qtbot: QtBot,
+) -> None:
+    callbacks: list[bool] = []
+
+    class TrackingTimeline(TimeLineDock):
+        def _sync_pinned_axis_geometry(self) -> None:
+            callbacks.append(True)
+
+    timeline = TrackingTimeline()
+    timeline.deleteLater()
+    QCoreApplication.sendPostedEvents(timeline, QEvent.Type.DeferredDelete)
+    qtbot.wait(1)
+    assert callbacks == []
 
 
 def test_timeline_callbacks_without_recording(

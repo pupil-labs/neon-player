@@ -216,7 +216,7 @@ class TimeLineDock(QWidget):
             self.timestamps_plot.getViewBox(),
         )
         self.main_layout.insertWidget(1, self.pinned_axis)
-        QTimer.singleShot(0, self._sync_pinned_axis_geometry)
+        QTimer.singleShot(0, self, self._sync_pinned_axis_geometry)
 
         self.playhead = PlayHead(self.timestamps_plot, parent=self.graphics_view)
         self.playhead.hide()
@@ -291,7 +291,7 @@ class TimeLineDock(QWidget):
         if self.tooltip_widget.isVisible():
             self.tooltip_widget.show_at(QCursor.pos())
         super().resizeEvent(event)
-        QTimer.singleShot(0, self._sync_pinned_axis_geometry)
+        QTimer.singleShot(0, self, self._sync_pinned_axis_geometry)
 
     def _sync_pinned_axis_geometry(self) -> None:
         """Match the pinned axis's data area to the timeline plot area."""
@@ -301,7 +301,7 @@ class TimeLineDock(QWidget):
         viewport_width = self.scroll_area.viewport().width()
         if self.graphics_view.width() != viewport_width:
             self.graphics_view.setFixedWidth(viewport_width)
-            QTimer.singleShot(0, self._sync_pinned_axis_geometry)
+            QTimer.singleShot(0, self, self._sync_pinned_axis_geometry)
             return
 
         self.pinned_axis.sync_geometry(
@@ -790,7 +790,7 @@ class TimeLineDock(QWidget):
 
         self.graphics_layout.addItem(legend_container, row=row, col=0)
         self.graphics_layout.addItem(plot_item, row=row, col=1)
-        QTimer.singleShot(0, self._sync_pinned_axis_geometry)
+        QTimer.singleShot(0, self, self._sync_pinned_axis_geometry)
 
         plot_item.setMouseEnabled(x=False, y=False)
         plot_item.hideButtons()
@@ -898,7 +898,7 @@ class TimeLineDock(QWidget):
 
         if self.plot_sorting_enabled:
             self.sort_plots()
-        QTimer.singleShot(0, self._sync_pinned_axis_geometry)
+        QTimer.singleShot(0, self, self._sync_pinned_axis_geometry)
 
         return plot_item
 
@@ -934,7 +934,7 @@ class TimeLineDock(QWidget):
 
         if self.plot_sorting_enabled:
             self.sort_plots()
-        QTimer.singleShot(0, self._sync_pinned_axis_geometry)
+        QTimer.singleShot(0, self, self._sync_pinned_axis_geometry)
 
     def remove_timeline_series(self, plot_name: str, series_name: str) -> None:
         """Remove one named data series, removing its row if it becomes empty.
@@ -1126,7 +1126,7 @@ class TimeLineDock(QWidget):
 
         if self.plot_sorting_enabled:
             self.sort_plots()
-        QTimer.singleShot(0, self._sync_pinned_axis_geometry)
+        QTimer.singleShot(0, self, self._sync_pinned_axis_geometry)
 
         return plot_widget
 
