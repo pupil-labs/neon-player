@@ -7,6 +7,7 @@ from PySide6.QtGui import (
     QDropEvent,
     QIcon,
     QPixmap,
+    QShortcut,
 )
 from PySide6.QtWidgets import (
     QGridLayout,
@@ -94,6 +95,9 @@ class SplashWidget(QWidget):
         recent_row.setContentsMargins(0, 20, 0, 0)
         recent_row.addStretch()
         self.recent_button = QPushButton(" Show recently opened recordings", content)
+        recent_shortcut = QShortcut("R", self)
+        recent_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        recent_shortcut.activated.connect(self.recent_button.click)
         self.recent_button.setObjectName("RecentButton")
         self.recent_button.setIconSize(QSize(24, 24))
         self.recent_button.setFlat(True)
