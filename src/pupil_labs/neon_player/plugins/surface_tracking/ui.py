@@ -2,11 +2,22 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import numpy.typing as npt
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QObject,
+    QPoint,
+    QPointF,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QIcon,
-    QImage,
     QMouseEvent,
+    QMoveEvent,
     QPainter,
     QPaintEvent,
     QPixmap,
@@ -237,15 +248,7 @@ class SurfaceViewWidget(QWidget):
         self.update()
 
     def paintEvent(self, _event: QPaintEvent) -> None:
-        layer = None
-        if isinstance(self, SurfacePipWidget):
-            layer = QImage(
-                self.size() * self.devicePixelRatioF(),
-                QImage.Format.Format_ARGB32_Premultiplied,
-            )
-            layer.setDevicePixelRatio(self.devicePixelRatioF())
-            layer.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(layer) if layer is not None else QPainter(self)
+        painter = QPainter(self)
         width, height = self.surface.preview_options.render_size
         if (
             width <= 0
@@ -253,11 +256,9 @@ class SurfaceViewWidget(QWidget):
             or self.tracker_plugin.is_time_gray()
             or self.surface.location is None
         ):
-            if layer is None:
-                painter.fillRect(self.rect(), Qt.GlobalColor.gray)
+            painter.fillRect(self.rect(), Qt.GlobalColor.gray)
         else:
-            if layer is None:
-                painter.fillRect(self.rect(), Qt.GlobalColor.black)
+            painter.fillRect(self.rect(), Qt.GlobalColor.black)
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             scale = min(self.width() / width, self.height() / height)
             painter.translate(
@@ -267,11 +268,6 @@ class SurfaceViewWidget(QWidget):
             painter.scale(scale, scale)
             self.surface.render(painter, neon_player.instance().current_ts)
         painter.end()
-        if layer is not None:
-            painter = QPainter(self)
-            painter.setOpacity(1 - self.surface.pip_transparency / 100)
-            painter.drawImage(0, 0, layer)
-            painter.end()
 
 
 class SurfacePipWidget(SurfaceViewWidget):
@@ -279,6 +275,7 @@ class SurfacePipWidget(SurfaceViewWidget):
 
     def __init__(self, surface: "TrackedSurface", parent: QWidget) -> None:
         super().__init__(surface, parent)
+        self._restoring_geometry = True
         self.setWindowFlags(Qt.WindowType.SubWindow)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setStyleSheet("background: transparent;")
@@ -287,29 +284,89 @@ class SurfacePipWidget(SurfaceViewWidget):
         self.grip = QSizeGrip(self)
         self.grip.setFixedSize(16, 16)
         parent.installEventFilter(self)
-        width, height = surface.preview_options.render_size
-        pip_width = max(160, parent.width() // 3)
-        self.resize(pip_width, int(pip_width * height / width) if width > 0 else 120)
-        self.move(
-            parent.width() - self.width() - 16, parent.height() - self.height() - 16
-        )
-        self._keep_in_bounds()
+        self._restoring_geometry = False
+        self.restore_geometry()
 
-    def _keep_in_bounds(self) -> None:
+    def _scene_rect(self) -> QRect:
         parent = self.parentWidget()
         if parent is None:
+            return QRect()
+        recording = neon_player.instance().recording
+        if isinstance(parent, VideoRenderWidget) and recording is not None:
+            width, height = recording.scene.width, recording.scene.height
+            if width and height:
+                scale = min(parent.width() / width, parent.height() / height)
+                return QRect(
+                    int((parent.width() - width * scale) / 2),
+                    int((parent.height() - height * scale) / 2),
+                    round(width * scale),
+                    round(height * scale),
+                )
+        return parent.rect()
+
+    def restore_geometry(self) -> None:
+        scene = self._scene_rect()
+        if scene.isEmpty():
             return
-        self.resize(
-            min(self.width(), parent.width()), min(self.height(), parent.height())
+        self._restoring_geometry = True
+        try:
+            x, y, width, height = self.surface.pip_geometry
+            pixel_width = max(1, round(width * scene.width()))
+            pixel_height = max(1, round(height * scene.height()))
+            self.setMinimumSize(min(80, pixel_width), min(60, pixel_height))
+            self.setGeometry(
+                scene.x() + round(x * scene.width()),
+                scene.y() + round(y * scene.height()),
+                pixel_width,
+                pixel_height,
+            )
+            self._keep_in_bounds()
+        finally:
+            self._restoring_geometry = False
+
+    def _save_geometry(self) -> None:
+        scene = self._scene_rect()
+        if self._restoring_geometry or scene.isEmpty():
+            return
+        self.surface.pip_geometry = (
+            (self.x() - scene.x()) / scene.width(),
+            (self.y() - scene.y()) / scene.height(),
+            self.width() / scene.width(),
+            self.height() / scene.height(),
         )
-        self.move(
-            max(0, min(self.x(), parent.width() - self.width())),
-            max(0, min(self.y(), parent.height() - self.height())),
-        )
+
+    def _keep_in_bounds(self) -> None:
+        scene = self._scene_rect()
+        if scene.isEmpty():
+            return
+        restoring = self._restoring_geometry
+        self._restoring_geometry = True
+        try:
+            self.resize(
+                min(self.width(), scene.width()), min(self.height(), scene.height())
+            )
+            self.move(
+                max(scene.x(), min(self.x(), scene.x() + scene.width() - self.width())),
+                max(
+                    scene.y(), min(self.y(), scene.y() + scene.height() - self.height())
+                ),
+            )
+        finally:
+            self._restoring_geometry = restoring
+
+    def paintEvent(self, _event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        try:
+            if not self.tracker_plugin.is_time_gray():
+                self.surface.render_pip(
+                    painter, QRectF(self.rect()), neon_player.instance().current_ts
+                )
+        finally:
+            painter.end()
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if watched is self.parentWidget() and event.type() == QEvent.Type.Resize:
-            self._keep_in_bounds()
+            self.restore_geometry()
         return super().eventFilter(watched, event)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
@@ -317,6 +374,15 @@ class SurfacePipWidget(SurfaceViewWidget):
         self.grip.move(
             self.width() - self.grip.width(), self.height() - self.grip.height()
         )
+        if not self._restoring_geometry:
+            self._keep_in_bounds()
+            self._save_geometry()
+
+    def moveEvent(self, event: QMoveEvent) -> None:
+        super().moveEvent(event)
+        if not self._restoring_geometry:
+            self._keep_in_bounds()
+            self._save_geometry()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:

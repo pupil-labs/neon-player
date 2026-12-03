@@ -7,8 +7,8 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 from pupil_labs.neon_recording import NeonRecording
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QColor, QMouseEvent, QPainter
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter
 from PySide6.QtWidgets import QDockWidget, QMainWindow, QWidget
 from pytestqt.qtbot import QtBot
 from qt_property_widgets.utilities import ComplexEncoder
@@ -25,6 +25,7 @@ from pupil_labs.neon_player.plugins.surface_tracking.ui import (
     SurfaceViewWidget,
     SurfaceViewWindow,
 )
+from pupil_labs.neon_player.plugins.video_exporter import VideoExporter
 from tests.conftest import MockNeonPlayerApp
 from tests.mocks import mock_scene_timeseries
 
@@ -176,11 +177,13 @@ def test_surface_display_mode_round_trip_without_opening_headless_views(
     _, surface, _ = surface_preview
     surface.display_mode = mode
     surface.pip_transparency = 35
+    surface.pip_geometry = (0.1, 0.2, 0.3, 0.4)
     encoded = json.dumps(surface.to_dict(recursive=True), cls=ComplexEncoder)
     monkeypatch.setattr(qapp, "args", SimpleNamespace(job=["test"]))
     restored = TrackedSurface.from_dict(json.loads(encoded))
     assert restored.display_mode is mode
     assert restored.pip_transparency == 35
+    assert restored.pip_geometry == (0.1, 0.2, 0.3, 0.4)
     assert restored.preview_window is None
     assert restored.preview_dock is None
     assert restored.pip_widget is None
@@ -197,6 +200,7 @@ def test_legacy_surface_settings_keep_preview_closed() -> None:
     surface = TrackedSurface.from_dict({"name": "Legacy", "uid": "legacy"})
     assert surface.display_mode is SurfaceDisplayMode.OFF
     assert surface.pip_transparency == 0
+    assert surface.pip_geometry == (0.65, 0.65, 1 / 3, 1 / 3)
     assert surface.preview_window is None
 
 
@@ -375,8 +379,11 @@ def test_pip_transparency_fades_content_but_leaves_margins_clear(
     qtbot.waitUntil(lambda: render_mock.called)
     render_mock.reset_mock()
     surface.pip_transparency = transparency
-    qtbot.waitUntil(lambda: render_mock.called)
+    if transparency < 100:
+        qtbot.waitUntil(lambda: render_mock.called)
     image = view.grab().toImage()
+    if transparency == 100:
+        render_mock.assert_not_called()
     ratio = view.devicePixelRatioF()
     assert image.pixelColor(round(150 * ratio), 0).alpha() == 0
     content = image.pixelColor(round(150 * ratio), round(150 * ratio))
@@ -419,6 +426,205 @@ def test_pip_transparency_is_bounded(value: int, expected: int) -> None:
     surface = TrackedSurface()
     surface.pip_transparency = value
     assert surface.pip_transparency == expected
+
+
+def test_pip_geometry_restores_after_reopening_and_mode_switches(
+    surface_preview: tuple[SurfaceTrackingPlugin, TrackedSurface, PreviewMainWindow],
+) -> None:
+    plugin, surface, _ = surface_preview
+    surface.display_mode = SurfaceDisplayMode.PIP
+    surface.pip_widget.resize(240, 180)
+    surface.pip_widget.move(96, 144)
+    saved = surface.pip_geometry
+    assert saved == pytest.approx((0.1, 0.2, 0.25, 0.25))
+    surface.display_mode = SurfaceDisplayMode.OFF
+    surface.display_mode = SurfaceDisplayMode.PIP
+    assert surface.pip_geometry == pytest.approx(saved)
+    assert surface.pip_widget.geometry().getRect() == (96, 144, 240, 180)
+    encoded = json.dumps(surface.to_dict(recursive=True), cls=ComplexEncoder)
+    restored = TrackedSurface.from_dict(json.loads(encoded))
+    assert restored.pip_widget is None
+    plugin.surfaces = [restored]
+    try:
+        assert restored.pip_geometry == pytest.approx(saved)
+        assert restored.pip_widget.geometry().getRect() == (96, 144, 240, 180)
+    finally:
+        restored.close_preview()
+
+
+def test_pip_geometry_scales_with_viewport_without_overwriting_saved_layout(
+    surface_preview: tuple[SurfaceTrackingPlugin, TrackedSurface, PreviewMainWindow],
+    qtbot: QtBot,
+) -> None:
+    _, surface, window = surface_preview
+    surface.pip_geometry = (0.1, 0.2, 0.25, 0.25)
+    surface.display_mode = SurfaceDisplayMode.PIP
+    window.resize(1280, 960)
+    qtbot.waitUntil(lambda: surface.pip_widget.width() == 320)
+    assert surface.pip_widget.geometry().getRect() == (128, 192, 320, 240)
+    window.resize(160, 120)
+    qtbot.waitUntil(lambda: surface.pip_widget.width() == 40)
+    assert surface.pip_widget.geometry().getRect() == (16, 24, 40, 30)
+    window.resize(1280, 960)
+    qtbot.waitUntil(lambda: surface.pip_widget.width() == 320)
+    assert surface.pip_geometry == pytest.approx((0.1, 0.2, 0.25, 0.25))
+
+
+def test_saved_geometry_changes_update_open_pip(
+    surface_preview: tuple[SurfaceTrackingPlugin, TrackedSurface, PreviewMainWindow],
+) -> None:
+    _, surface, _ = surface_preview
+    surface.display_mode = SurfaceDisplayMode.PIP
+    view = surface.pip_widget
+    surface.pip_geometry = (0.1, 0.2, 0.25, 0.25)
+    assert surface.pip_widget is view
+    assert view.geometry().getRect() == (96, 144, 240, 180)
+
+
+@pytest.mark.usefixtures("qapp")
+@pytest.mark.parametrize(
+    "geometry",
+    [(0.0, 0.0, 0.0, 0.5), (0.0, 0.0, 0.5, -1.0), (float("nan"), 0.0, 0.5, 0.5)],
+)
+def test_invalid_pip_geometry_is_rejected(geometry: tuple[float, ...]) -> None:
+    surface = TrackedSurface()
+    with pytest.raises(ValueError, match="PiP"):
+        surface.pip_geometry = geometry
+
+
+@pytest.mark.parametrize("transparency", [0, 50, 100])
+def test_headless_scene_export_composes_pip_with_saved_geometry_and_export_location(
+    surface_preview: tuple[SurfaceTrackingPlugin, TrackedSurface, PreviewMainWindow],
+    qapp: MockNeonPlayerApp,
+    monkeypatch: pytest.MonkeyPatch,
+    transparency: int,
+) -> None:
+    plugin, surface, _ = surface_preview
+    monkeypatch.setattr(qapp, "args", SimpleNamespace(job=["VideoExporter.export"]))
+    surface.display_mode = SurfaceDisplayMode.PIP
+    surface.pip_geometry = (0.25, 0.25, 0.5, 0.5)
+    surface.pip_transparency = transparency
+    export_location = (np.eye(3), np.eye(3))
+    previous_location = (np.eye(3) * 2, np.eye(3) * 2)
+    surface._location = previous_location
+    plugin.surface_locations = {surface.uid: [None, export_location]}
+    monkeypatch.setattr(plugin, "is_time_gray", lambda _ts: False)
+    monkeypatch.setattr(plugin, "get_scene_idx_for_time", lambda _ts: 1)
+    image = QImage(1600, 1200, QImage.Format.Format_RGB32)
+    image.fill(Qt.GlobalColor.black)
+
+    def scene(painter: QPainter, _timestamp: int) -> None:
+        painter.fillRect(image.rect(), Qt.GlobalColor.blue)
+
+    def render(painter: QPainter, timestamp: int) -> None:
+        assert timestamp == 2_000_000_000
+        assert surface.location is export_location
+        painter.fillRect(0, 0, 400, 200, Qt.GlobalColor.red)
+
+    render_mock = MagicMock(side_effect=render)
+    monkeypatch.setattr(qapp, "render_to", scene)
+    monkeypatch.setattr(surface, "render", render_mock)
+    painter = QPainter(image)
+    try:
+        VideoExporter().render_for_export(painter, 2_000_000_000)
+        assert painter.opacity() == 1
+    finally:
+        painter.end()
+    assert surface.location is previous_location
+    assert qapp.current_ts == 0
+    assert surface.pip_widget is None
+    assert image.pixelColor(800, 320) == QColor("blue")  # Clear letterboxing.
+    assert image.pixelColor(399, 600) == QColor("blue")
+    assert image.pixelColor(1200, 600) == QColor("blue")
+    center = image.pixelColor(800, 600)
+    assert abs(center.red() - 255 * (1 - transparency / 100)) <= 2
+    assert abs(center.blue() - 255 * transparency / 100) <= 2
+    if transparency == 100:
+        render_mock.assert_not_called()
+    else:
+        render_mock.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [SurfaceDisplayMode.OFF, SurfaceDisplayMode.WINDOW, SurfaceDisplayMode.DOCKED],
+)
+def test_scene_export_skips_non_pip_modes(
+    surface_preview: tuple[SurfaceTrackingPlugin, TrackedSurface, PreviewMainWindow],
+    monkeypatch: pytest.MonkeyPatch,
+    mode: SurfaceDisplayMode,
+) -> None:
+    plugin, surface, _ = surface_preview
+    surface._display_mode = mode
+    monkeypatch.setattr(plugin, "is_time_gray", lambda _ts: False)
+    monkeypatch.setattr(plugin, "get_scene_idx_for_time", lambda _ts: 0)
+    plugin.surface_locations = {surface.uid: [(np.eye(3), np.eye(3))]}
+    render = MagicMock()
+    monkeypatch.setattr(surface, "render_pip", render)
+    image = QImage(1600, 1200, QImage.Format.Format_RGB32)
+    painter = QPainter(image)
+    try:
+        plugin.render_pips_for_export(painter, 0)
+    finally:
+        painter.end()
+    render.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "unavailable", ["gray", "missing_cache", "missing_location", "invalid_frame"]
+)
+def test_scene_export_skips_unavailable_surface_data(
+    surface_preview: tuple[SurfaceTrackingPlugin, TrackedSurface, PreviewMainWindow],
+    monkeypatch: pytest.MonkeyPatch,
+    unavailable: str,
+) -> None:
+    plugin, surface, _ = surface_preview
+    surface._display_mode = SurfaceDisplayMode.PIP
+    monkeypatch.setattr(plugin, "is_time_gray", lambda _ts: unavailable == "gray")
+    monkeypatch.setattr(
+        plugin,
+        "get_scene_idx_for_time",
+        lambda _ts: -1 if unavailable == "invalid_frame" else 0,
+    )
+    if unavailable != "missing_cache":
+        plugin.surface_locations = {
+            surface.uid: [
+                None if unavailable == "missing_location" else (np.eye(3), np.eye(3))
+            ]
+        }
+    render = MagicMock()
+    monkeypatch.setattr(surface, "render_pip", render)
+    image = QImage(1600, 1200, QImage.Format.Format_RGB32)
+    painter = QPainter(image)
+    try:
+        plugin.render_pips_for_export(painter, 0)
+    finally:
+        painter.end()
+    render.assert_not_called()
+
+
+def test_pip_export_restores_location_and_painter_on_render_error(
+    surface_preview: tuple[SurfaceTrackingPlugin, TrackedSurface, PreviewMainWindow],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, surface, _ = surface_preview
+    previous_location = surface.location
+    image = QImage(100, 100, QImage.Format.Format_RGB32)
+    monkeypatch.setattr(
+        surface, "render", MagicMock(side_effect=RuntimeError("render failed"))
+    )
+    painter = QPainter(image)
+    painter.setOpacity(0.75)
+    try:
+        with pytest.raises(RuntimeError, match="render failed"):
+            surface.render_pip(
+                painter, QRectF(0, 0, 100, 100), 0, (np.eye(3), np.eye(3))
+            )
+        assert painter.opacity() == 0.75
+        assert painter.isActive()
+        assert surface.location is previous_location
+    finally:
+        painter.end()
 
 
 def test_surface_preview_rendering_preserves_aspect_and_updates_on_position(

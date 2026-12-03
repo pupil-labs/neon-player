@@ -21,7 +21,7 @@ from pupil_labs.marker_mapper import utils
 from pupil_labs.marker_mapper.surface import Surface, normalized_corners
 from pupil_labs.neon_recording import NeonRecording
 from pupil_labs.neon_recording.timeseries.gaze import GazeArray
-from PySide6.QtCore import QPointF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QColorConstants,
@@ -55,7 +55,7 @@ from pupil_labs.neon_player.utilities import (
     qimage_from_frame,
 )
 
-from .tracked_surface import TrackedSurface
+from .tracked_surface import SurfaceDisplayMode, TrackedSurface
 from .ui import MarkerEditWidget, SurfaceTimelineTooltip, marker_visibility_tooltip
 
 logger = logging.getLogger(__name__)
@@ -427,6 +427,30 @@ class SurfaceTrackingPlugin(Plugin):
 
                 painter.setPen(old_pen)
                 painter.setBrush(old_brush)
+
+    def render_pips_for_export(self, painter: QPainter, timestamp: int) -> None:
+        """Draw active PiPs in scene pixels without creating any widgets."""
+        recording = self.require_recording()
+        width, height = recording.scene.width, recording.scene.height
+        if not width or not height or self.is_time_gray(timestamp):
+            return
+        frame_idx = self.get_scene_idx_for_time(timestamp)
+        for surface in self.surfaces:
+            if surface.display_mode is not SurfaceDisplayMode.PIP:
+                continue
+            locations = self.surface_locations.get(surface.uid, [])
+            if frame_idx < 0 or frame_idx >= len(locations):
+                continue
+            location = locations[frame_idx]
+            if location is None:
+                continue
+            x, y, pip_width, pip_height = surface.pip_geometry
+            surface.render_pip(
+                painter,
+                QRectF(x * width, y * height, pip_width * width, pip_height * height),
+                timestamp,
+                location=location,
+            )
 
     def _distort_and_trace_surface(
         self,

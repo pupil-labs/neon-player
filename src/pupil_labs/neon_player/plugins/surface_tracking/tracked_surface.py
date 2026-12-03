@@ -1,5 +1,6 @@
 import contextlib
 import logging
+import math
 import typing as T
 from enum import Enum
 from pathlib import Path
@@ -13,7 +14,7 @@ from pupil_labs.camera import perspective_transform
 from pupil_labs.marker_mapper import utils
 from pupil_labs.marker_mapper.surface import Surface, normalized_corners
 from pupil_labs.neon_recording.timeseries.gaze import GazeArray
-from PySide6.QtCore import QEvent, QObject, QPointF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QDockWidget, QFileDialog
 from qt_property_widgets.utilities import (
@@ -194,6 +195,7 @@ class TrackedSurface(PersistentPropertiesMixin, QObject):
         self._can_edit = False
         self._display_mode = SurfaceDisplayMode.OFF
         self._pip_transparency = 0
+        self._pip_geometry = (0.65, 0.65, 1 / 3, 1 / 3)
         self._preview_options = SurfaceViewDisplayOptions()
         self._preview_options._tracked_surface = self
         self._preview_options.changed.connect(self.changed.emit)
@@ -563,6 +565,30 @@ class TrackedSurface(PersistentPropertiesMixin, QObject):
         self._pip_transparency = max(0, min(100, int(value)))
         self.changed.emit()
 
+    @property
+    @property_params(widget=None)
+    def pip_geometry(self) -> tuple[float, float, float, float]:
+        """PiP x, y, width and height as fractions of the scene image."""
+        return self._pip_geometry
+
+    @pip_geometry.setter
+    def pip_geometry(self, value: tuple[float, float, float, float]) -> None:
+        if len(value) != 4 or not all(math.isfinite(v) for v in value):
+            raise ValueError("PiP geometry must contain four finite values")
+        x, y, width, height = value
+        if width <= 0 or height <= 0:
+            raise ValueError("PiP width and height must be positive")
+        width, height = min(float(width), 1.0), min(float(height), 1.0)
+        self._pip_geometry = (
+            max(0.0, min(float(x), 1 - width)),
+            max(0.0, min(float(y), 1 - height)),
+            width,
+            height,
+        )
+        if self.pip_widget is not None and not self._setting_state:
+            self.pip_widget.restore_geometry()
+        self.changed.emit()
+
     def _inline_preview_options(self) -> bool:
         return self.display_mode in (SurfaceDisplayMode.PIP, SurfaceDisplayMode.DOCKED)
 
@@ -874,6 +900,57 @@ class TrackedSurface(PersistentPropertiesMixin, QObject):
 
             aggregation_dict = offset_aggregations if viz.use_offset else aggregations
             viz.render(painter, aggregation_dict[viz._aggregation])
+
+    def render_pip(
+        self,
+        painter: QPainter,
+        rect: QRectF,
+        timestamp: int,
+        location: "SurfaceLocation | None" = None,
+    ) -> None:
+        """Compose a transparent PiP layer for either a widget or a scene export."""
+        width, height = self.preview_options.render_size
+        if (
+            width <= 0
+            or height <= 0
+            or self.pip_transparency == 100
+            or (location is None and self.location is None)
+        ):
+            return
+        device = painter.device()
+        assert device is not None, "PiP rendering requires an active painter"
+        ratio = device.devicePixelRatioF()
+        layer = QImage(
+            rect.size().toSize() * ratio, QImage.Format.Format_ARGB32_Premultiplied
+        )
+        if layer.isNull():
+            return
+        layer.setDevicePixelRatio(ratio)
+        layer.fill(Qt.GlobalColor.transparent)
+        layer_painter = QPainter(layer)
+        # Export timestamps can differ from the GUI playhead. Avoid emitting UI
+        # signals or leaving a temporary export location in the live preview.
+        previous_location = self._location
+        if location is not None:
+            self._location = location
+        try:
+            layer_painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            scale = min(rect.width() / width, rect.height() / height)
+            layer_painter.translate(
+                (rect.width() - width * scale) / 2,
+                (rect.height() - height * scale) / 2,
+            )
+            layer_painter.scale(scale, scale)
+            self.render(layer_painter, timestamp)
+        finally:
+            layer_painter.end()
+            self._location = previous_location
+        painter.save()
+        try:
+            painter.setOpacity(painter.opacity() * (1 - self.pip_transparency / 100))
+            painter.drawImage(rect, layer)
+        finally:
+            painter.restore()
 
     @action
     @action_params(
