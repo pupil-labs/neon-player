@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 from pupil_labs.neon_recording import NeonRecording
 from PySide6.QtCore import QEvent, QObject, Signal
-from PySide6.QtGui import QIcon, QKeyEvent
+from PySide6.QtGui import QIcon, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import QMessageBox
 from qt_property_widgets.utilities import (
     FilePath,
@@ -284,9 +284,11 @@ class EventsPlugin(neon_player.Plugin):
 
         return plugin
 
-    def get_shortcuts(self) -> dict[str, str]:
+    def get_shortcuts(self) -> dict[str, list[QKeySequence]]:
         return {
-            f"Create {event_type.name} (timeline focused)": event_type.shortcut
+            f"Create {event_type.name} (timeline focused)": [
+                QKeySequence(event_type.shortcut)
+            ]
             for event_type in self._event_types_by_name.values()
             if event_type.shortcut
         }

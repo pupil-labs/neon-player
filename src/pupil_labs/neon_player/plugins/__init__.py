@@ -5,7 +5,7 @@ from pathlib import Path
 from numpyencoder import NumpyEncoder
 from pupil_labs.neon_recording import NeonRecording
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtGui import QAction, QPainter
+from PySide6.QtGui import QAction, QKeySequence, QPainter
 from PySide6.QtWidgets import QMessageBox
 from qt_property_widgets.utilities import PersistentPropertiesMixin, property_params
 from qt_property_widgets.widgets import PropertyForm
@@ -105,21 +105,23 @@ class Plugin(PersistentPropertiesMixin, QObject):
         """
         return self.app.main_window.register_action(name, shortcut, func)
 
-    def get_shortcuts(self) -> dict[str, str]:
-        """Describe contextual shortcuts in the Keyboard Shortcuts window.
+    def get_shortcuts(self) -> dict[str, list[QKeySequence]]:
+        """Declare contextual shortcuts in the Keyboard Shortcuts window.
 
-        Return a mapping from action descriptions to display-ready key labels.
-        Include any focus requirement in the description. This is called each
-        time the window opens, only for enabled plugins, so bindings may depend
-        on current settings. It documents shortcuts; it does not bind keys.
-        Menu shortcuts added with ``register_action`` are included automatically
-        and should not be repeated here.
+        Map action descriptions to lists of alternative key sequences. Each
+        alternative is displayed in its own badge using native key symbols.
+        Include any focus requirement in the description. Enabled plugins are
+        queried each time the window opens, so bindings may reflect settings.
+        This only documents shortcuts; the plugin still handles the keys.
+        Menu shortcuts added with ``register_action`` or
+        ``register_timeline_action`` are included automatically; do not repeat
+        them here.
 
         Example:
             ```python
-            def get_shortcuts(self) -> dict[str, str]:
-                return {"Previous camera frame": "Shift+H",
-                        "Next camera frame": "Shift+L"}
+            def get_shortcuts(self) -> dict[str, list[QKeySequence]]:
+                return {"Previous camera frame": [QKeySequence("Shift+H")],
+                        "Next camera frame": [QKeySequence("Shift+L")]}
             ```
         """
         return {}

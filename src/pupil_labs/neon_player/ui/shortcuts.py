@@ -14,9 +14,9 @@ from PySide6.QtWidgets import (
 )
 
 
-def menu_shortcuts(menu: QMenu | QMenuBar) -> dict[str, dict[str, str]]:
+def menu_shortcuts(menu: QMenu | QMenuBar) -> dict[str, dict[str, list[QKeySequence]]]:
     """Read current menu shortcuts, including actions registered by plugins."""
-    groups: dict[str, dict[str, str]] = {}
+    groups: dict[str, dict[str, list[QKeySequence]]] = {}
 
     def collect(menu: QMenu | QMenuBar, path: str = "") -> None:
         for action in menu.actions():
@@ -25,10 +25,7 @@ def menu_shortcuts(menu: QMenu | QMenuBar) -> dict[str, dict[str, str]]:
             if submenu is not None:
                 collect(submenu, f"{path} / {name}" if path else name)
             elif action.shortcuts():
-                groups.setdefault(path, {})[name] = " / ".join(
-                    key.toString(QKeySequence.SequenceFormat.NativeText)
-                    for key in action.shortcuts()
-                )
+                groups.setdefault(path, {})[name] = action.shortcuts()
 
     collect(menu)
     return groups
@@ -37,7 +34,7 @@ def menu_shortcuts(menu: QMenu | QMenuBar) -> dict[str, dict[str, str]]:
 class ShortcutsDialog(QDialog):
     def __init__(
         self,
-        groups: dict[str, dict[str, str]],
+        groups: dict[str, dict[str, list[QKeySequence]]],
         parent: QWidget | None = None,
         *,
         plugin_entries: set[tuple[str, str]] | None = None,
@@ -84,14 +81,18 @@ class ShortcutsDialog(QDialog):
                 label = QLabel(description)
                 label.setTextFormat(Qt.TextFormat.PlainText)
                 label.setWordWrap(True)
-                badge = QLabel(keys)
-                badge.setTextFormat(Qt.TextFormat.PlainText)
-                badge.setObjectName("ShortcutKey")
-                badge.setProperty(
-                    "plugin", (group, description) in (plugin_entries or ())
-                )
+                badges = QHBoxLayout()
+                badges.setSpacing(6)
+                for key in keys:
+                    badge = QLabel(key.toString(QKeySequence.SequenceFormat.NativeText))
+                    badge.setTextFormat(Qt.TextFormat.PlainText)
+                    badge.setObjectName("ShortcutKey")
+                    badge.setProperty(
+                        "plugin", (group, description) in (plugin_entries or ())
+                    )
+                    badges.addWidget(badge)
                 section.addWidget(label, row, 0)
-                section.addWidget(badge, row, 1, Qt.AlignmentFlag.AlignLeft)
+                section.addLayout(badges, row, 1, Qt.AlignmentFlag.AlignRight)
             section.setColumnStretch(0, 1)
             column = min(columns, key=lambda column: column.sizeHint().height())
             column.addLayout(section)
@@ -107,6 +108,8 @@ class ShortcutsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self.ensurePolished()
+        for badge in content.findChildren(QLabel, "ShortcutKey"):
+            badge.setMinimumHeight(badge.sizeHint().height())
         width = 1080
         margins = layout.contentsMargins()
         height = content.heightForWidth(width - margins.left() - margins.right())

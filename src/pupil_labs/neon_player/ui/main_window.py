@@ -1,6 +1,7 @@
 import logging
 import typing
 import webbrowser
+from collections.abc import Mapping
 from pathlib import Path
 
 from pupil_labs.neon_recording import NeonRecording
@@ -623,23 +624,44 @@ class MainWindow(QMainWindow):
 
     def show_shortcuts(self) -> None:
         groups = menu_shortcuts(self.menuBar())
-        groups.setdefault("Help", {})["Keyboard shortcuts (outside text fields)"] = "?"
-        groups.setdefault("Welcome", {}).update({"Recent recordings": "R"})
+        groups.setdefault("Help", {})["Keyboard shortcuts (outside text fields)"] = [
+            QKeySequence("?")
+        ]
+        groups.setdefault("Welcome", {}).update(
+            {"Recent recordings": [QKeySequence("R")]}
+        )
         groups.setdefault("Recent recordings", {}).update(
             {
-                "Move selection up / down": "↑ / ↓ / K / J",
-                "Open selected recording": "Enter",
-                "Search (table focused)": "/",
-                "Clear search / focus table": "Esc",
+                "Move selection up": [QKeySequence(Qt.Key.Key_Up), QKeySequence("K")],
+                "Move selection down": [
+                    QKeySequence(Qt.Key.Key_Down),
+                    QKeySequence("J"),
+                ],
+                "Open selected recording": [
+                    QKeySequence(Qt.Key.Key_Return),
+                    QKeySequence(Qt.Key.Key_Enter),
+                ],
+                "Search (table focused)": [QKeySequence(Qt.Key.Key_Slash)],
+                "Clear search / focus table": [QKeySequence(Qt.Key.Key_Escape)],
             }
         )
         plugin_entries: set[tuple[str, str]] = set()
         for plugin in neon_player.instance().plugins_by_class.values():
             try:
-                shortcuts = plugin.get_shortcuts()
+                # Accept single-string declarations from existing external plugins.
+                shortcuts: Mapping[str, list[QKeySequence] | str] = (
+                    plugin.get_shortcuts()
+                )
                 if shortcuts:
                     group = plugin.get_label()
-                    groups.setdefault(group, {}).update(shortcuts)
+                    groups.setdefault(group, {}).update(
+                        {
+                            description: [QKeySequence(keys)]
+                            if isinstance(keys, str)
+                            else keys
+                            for description, keys in shortcuts.items()
+                        }
+                    )
                     if not type(plugin).__module__.startswith(
                         "pupil_labs.neon_player.plugins."
                     ):
