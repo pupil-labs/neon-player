@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QTableWidgetItem,
     QTextEdit,
+    QWidget,
 )
 from pytestqt.qtbot import QtBot
 
@@ -43,6 +44,29 @@ def test_menu_shortcuts_follow_registered_actions(qtbot: QtBot) -> None:
     camera_menu.removeAction(camera)
     play.setShortcut("P")
     assert menu_shortcuts(menu) == {"Playback": {"Play / Pause": [QKeySequence("P")]}}
+
+
+@pytest.mark.parametrize("player_height", [600, 800])
+def test_shortcut_dialog_stays_compact_when_content_fits(
+    qtbot: QtBot, player_height: int
+) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+    heights = []
+    for height in (player_height, player_height + 100):
+        window.resize(1600, height)
+        window.show_shortcuts()
+        dialog = window.findChild(ShortcutsDialog)
+        assert dialog is not None
+        assert dialog.height() < round(window.height() * 0.9)
+        scroll = dialog.findChild(QScrollArea)
+        assert scroll is not None
+        assert scroll.verticalScrollBar().maximum() == 0
+        heights.append(dialog.height())
+        dialog.reject()
+        qtbot.waitUntil(lambda: window.findChild(ShortcutsDialog) is None)
+    assert heights[0] == heights[1]
 
 
 @pytest.mark.parametrize("shift", [Qt.NoModifier, Qt.ShiftModifier])
@@ -219,16 +243,40 @@ def test_plugin_colors_do_not_recolor_builtin_keys_in_shared_group(
     assert badges["Space"].property("plugin") is False
 
 
-def test_large_shortcut_groups_remain_scrollable(qtbot: QtBot) -> None:
+@pytest.mark.parametrize("player_height", [None, 800])
+def test_large_shortcut_groups_remain_scrollable(
+    qtbot: QtBot, player_height: int | None
+) -> None:
+    player = QWidget() if player_height is not None else None
+    if player is not None:
+        qtbot.addWidget(player)
+        player.resize(1600, player_height)
     dialog = ShortcutsDialog(
-        {"Many events": {f"Create event {i}": [QKeySequence("X")] for i in range(100)}}
+        {"Many events": {f"Create event {i}": [QKeySequence("X")] for i in range(100)}},
+        player,
     )
+    expected_height = round(player.height() * 0.9) if player is not None else 600
+    assert dialog.height() == expected_height
     qtbot.addWidget(dialog)
     dialog.show()
     scroll = dialog.findChild(QScrollArea)
     assert scroll is not None
     qtbot.waitUntil(lambda: scroll.verticalScrollBar().maximum() > 0)
-    assert dialog.height() <= 600
+    assert dialog.height() <= expected_height
+
+
+def test_shortcut_dialog_grows_past_old_cap_only_when_content_requires_it(
+    qtbot: QtBot,
+) -> None:
+    player = QWidget()
+    qtbot.addWidget(player)
+    player.resize(1600, 1000)
+    dialog = ShortcutsDialog(
+        {"Events": {f"Create event {i}": [QKeySequence("X")] for i in range(20)}},
+        player,
+    )
+    qtbot.addWidget(dialog)
+    assert 600 < dialog.height() < round(player.height() * 0.9)
 
 
 def test_alternative_shortcuts_have_separate_native_right_aligned_badges(

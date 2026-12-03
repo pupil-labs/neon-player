@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QMenu,
     QMenuBar,
     QScrollArea,
@@ -110,7 +111,14 @@ class ShortcutsDialog(QDialog):
         self.ensurePolished()
         for badge in content.findChildren(QLabel, "ShortcutKey"):
             badge.setMinimumHeight(badge.sizeHint().height())
+        for child_layout in content.findChildren(QLayout):
+            child_layout.invalidate()
+        layout.invalidate()
         width = 1080
         margins = layout.contentsMargins()
         height = content.heightForWidth(width - margins.left() - margins.right())
-        self.resize(width, min(600, height + 100))
+        chrome_height = (
+            layout.minimumSize().height() - scroll.minimumSizeHint().height()
+        )
+        max_height = round(parent.height() * 0.9) if parent is not None else 600
+        self.resize(width, min(max_height, height + chrome_height))
