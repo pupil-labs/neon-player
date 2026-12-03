@@ -105,6 +105,25 @@ class Plugin(PersistentPropertiesMixin, QObject):
         """
         return self.app.main_window.register_action(name, shortcut, func)
 
+    def get_shortcuts(self) -> dict[str, str]:
+        """Describe contextual shortcuts in the Keyboard Shortcuts window.
+
+        Return a mapping from action descriptions to display-ready key labels.
+        Include any focus requirement in the description. This is called each
+        time the window opens, only for enabled plugins, so bindings may depend
+        on current settings. It documents shortcuts; it does not bind keys.
+        Menu shortcuts added with ``register_action`` are included automatically
+        and should not be repeated here.
+
+        Example:
+            ```python
+            def get_shortcuts(self) -> dict[str, str]:
+                return {"Previous camera frame": "Shift+H",
+                        "Next camera frame": "Shift+L"}
+            ```
+        """
+        return {}
+
     def unregister_action(self, name: str) -> None:
         """Remove an application-menu action previously added by this plugin.
 

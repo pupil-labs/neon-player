@@ -1,0 +1,311 @@
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDoubleSpinBox,
+    QLabel,
+    QLineEdit,
+    QMenuBar,
+    QPlainTextEdit,
+    QScrollArea,
+    QSpinBox,
+    QTableWidgetItem,
+    QTextEdit,
+)
+from pytestqt.qtbot import QtBot
+
+from pupil_labs.neon_player.plugins import Plugin
+from pupil_labs.neon_player.plugins.events import EventsPlugin, EventType
+from pupil_labs.neon_player.ui.main_window import MainWindow
+from pupil_labs.neon_player.ui.shortcuts import ShortcutsDialog, menu_shortcuts
+from tests.conftest import MockNeonPlayerApp
+
+
+def test_menu_shortcuts_follow_registered_actions(qtbot: QtBot) -> None:
+    menu = QMenuBar()
+    qtbot.addWidget(menu)
+    playback = menu.addMenu("&Playback")
+    play = playback.addAction("&Play / Pause")
+    play.setShortcut("Space")
+    playback.addAction("No shortcut")
+    camera_menu = playback.addMenu("External camera")
+    camera = camera_menu.addAction("Next frame")
+    camera.setShortcuts([QKeySequence("Shift+L"), QKeySequence("Ctrl+L")])
+
+    groups = menu_shortcuts(menu)
+    assert groups["Playback"] == {"Play / Pause": "Space"}
+    assert groups["Playback / External camera"]["Next frame"] == " / ".join(
+        key.toString(QKeySequence.SequenceFormat.NativeText)
+        for key in camera.shortcuts()
+    )
+    camera_menu.removeAction(camera)
+    play.setShortcut("P")
+    assert menu_shortcuts(menu) == {"Playback": {"Play / Pause": "P"}}
+
+
+@pytest.mark.parametrize("shift", [Qt.NoModifier, Qt.ShiftModifier])
+def test_shortcuts_menu_and_question_mark(
+    qtbot: QtBot, qapp: MockNeonPlayerApp, shift: Qt.KeyboardModifier
+) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+    qapp.setActiveWindow(window)
+    button = window.splash_widget.browse_button
+    button.setFocus()
+    qtbot.waitUntil(button.hasFocus)
+    if not window.menuBar().isNativeMenuBar():
+        assert not window.menuBar().isHidden()
+    action = window.get_action("Help/Keyboard shortcuts")
+    assert action.isVisible()
+    assert action.isEnabled()
+
+    qtbot.keyClick(button, Qt.Key.Key_Question, shift)
+    dialog = window.findChild(ShortcutsDialog)
+    assert dialog is not None
+    assert dialog.isVisible()
+    labels = [label.text() for label in dialog.findChildren(QLabel)]
+    assert "Playback" in labels
+    assert "Recent recordings" in labels
+    assert "Space" in labels
+    qtbot.keyClick(dialog, Qt.Key.Key_Escape)
+    qtbot.waitUntil(lambda: window.findChild(ShortcutsDialog) is None)
+
+    window.get_action("Help/Keyboard shortcuts").trigger()
+    dialog = window.findChild(ShortcutsDialog)
+    assert dialog is not None
+    assert dialog.isVisible()
+    dialog.reject()
+
+
+@pytest.mark.parametrize(
+    "editor_type",
+    [QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox, QComboBox],
+)
+def test_question_mark_does_not_interrupt_text_entry(
+    qtbot: QtBot, qapp: MockNeonPlayerApp, editor_type: type
+) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    editor = editor_type()
+    if isinstance(editor, QComboBox):
+        editor.setEditable(True)
+    window.greeting_switcher.addWidget(editor)
+    window.greeting_switcher.setCurrentWidget(editor)
+    window.show()
+    qapp.setActiveWindow(window)
+    editor.setFocus()
+    qtbot.waitUntil(editor.hasFocus)
+
+    qtbot.keyClicks(editor, "?")
+    assert window.findChild(ShortcutsDialog) is None
+    if isinstance(editor, QLineEdit):
+        assert editor.text() == "?"
+    elif isinstance(editor, (QTextEdit, QPlainTextEdit)):
+        assert editor.toPlainText() == "?"
+    elif isinstance(editor, QComboBox):
+        assert editor.currentText() == "?"
+
+    window.greeting_switcher.setCurrentWidget(window.splash_widget)
+    button = window.splash_widget.browse_button
+    button.setFocus()
+    qtbot.waitUntil(button.hasFocus)
+    qtbot.keyClick(button, Qt.Key.Key_Question)
+    dialog = window.findChild(ShortcutsDialog)
+    assert dialog is not None
+    assert dialog.isVisible()
+    dialog.reject()
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_plugin_shortcuts_refresh_on_open(
+    qtbot: QtBot,
+    qapp: MockNeonPlayerApp,
+    monkeypatch: pytest.MonkeyPatch,
+    external: bool,
+) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    plugin = EventsPlugin()
+    if external:
+        monkeypatch.setattr(EventsPlugin, "__module__", "external_plugin")
+    event = EventType.from_name("trial.begin")
+    event.shortcut = "x"
+    unbound = EventType.from_name("unbound")
+    plugin._event_types_by_name = {event.name: event, unbound.name: unbound}
+    monkeypatch.setattr(qapp, "plugins_by_class", {"EventsPlugin": plugin})
+    assert Plugin.get_shortcuts(plugin) == {}
+    assert plugin.get_shortcuts() == {"Create trial.begin (timeline focused)": "x"}
+
+    def labels_on_open() -> list[str]:
+        window.show_shortcuts()
+        dialog = window.findChild(ShortcutsDialog)
+        assert dialog is not None
+        badges = dialog.findChildren(QLabel, "ShortcutKey")
+        assert any(badge.property("plugin") for badge in badges) == (
+            external and bool(qapp.plugins_by_class)
+        )
+        assert any(not badge.property("plugin") for badge in badges)
+        labels = [label.text() for label in dialog.findChildren(QLabel)]
+        dialog.reject()
+        qtbot.waitUntil(lambda: window.findChild(ShortcutsDialog) is None)
+        return labels
+
+    assert "x" in labels_on_open()
+    event.shortcut = "y"
+    labels = labels_on_open()
+    assert "y" in labels
+    assert "x" not in labels
+    qapp.plugins_by_class.clear()
+    assert "Events" not in labels_on_open()
+
+
+def test_shortcut_groups_stack_without_shared_row_gaps(qtbot: QtBot) -> None:
+    dialog = ShortcutsDialog(
+        {
+            "Tall group": {f"Action {i}": str(i) for i in range(8)},
+            "Short group": {"One action": "A"},
+            "Another group": {"Another action": "B"},
+            "Stacked group": {"Stacked action": "C"},
+        }
+    )
+    qtbot.addWidget(dialog)
+    dialog.show()
+    assert dialog.height() < 500
+    labels = {label.text(): label for label in dialog.findChildren(QLabel)}
+    short = labels["Short group"].mapTo(dialog, labels["Short group"].rect().topLeft())
+    stacked = labels["Stacked group"].mapTo(
+        dialog, labels["Stacked group"].rect().topLeft()
+    )
+    last = labels["Action 7"].mapTo(dialog, labels["Action 7"].rect().topLeft())
+    assert stacked.x() == short.x()
+    assert short.y() < stacked.y() < last.y()
+
+    dialog.resize(dialog.width(), 750)
+    qtbot.wait(10)
+    assert labels["One action"].height() < 40
+
+
+def test_plugin_colors_do_not_recolor_builtin_keys_in_shared_group(
+    qtbot: QtBot,
+) -> None:
+    dialog = ShortcutsDialog(
+        {"Playback": {"Play": "Space", "Next camera frame": "Shift+L"}},
+        plugin_entries={("Playback", "Next camera frame")},
+    )
+    qtbot.addWidget(dialog)
+    badges = {
+        badge.text(): badge for badge in dialog.findChildren(QLabel, "ShortcutKey")
+    }
+    assert badges["Shift+L"].property("plugin") is True
+    assert badges["Space"].property("plugin") is False
+
+
+def test_large_shortcut_groups_remain_scrollable(qtbot: QtBot) -> None:
+    dialog = ShortcutsDialog(
+        {"Many events": {f"Create event {i}": "X" for i in range(100)}}
+    )
+    qtbot.addWidget(dialog)
+    dialog.show()
+    scroll = dialog.findChild(QScrollArea)
+    assert scroll is not None
+    qtbot.waitUntil(lambda: scroll.verticalScrollBar().maximum() > 0)
+    assert dialog.height() <= 600
+
+
+def test_question_mark_opens_from_read_only_recent_table(
+    qtbot: QtBot, qapp: MockNeonPlayerApp
+) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.greeting_switcher.setCurrentWidget(window.recent_widget)
+    table = window.recent_widget.table
+    table.setRowCount(1)
+    window.show()
+    qapp.setActiveWindow(window)
+    table.setFocus()
+    qtbot.waitUntil(table.hasFocus)
+    qtbot.keyClick(table, Qt.Key.Key_Question)
+    dialog = window.findChild(ShortcutsDialog)
+    assert dialog is not None
+    assert dialog.isVisible()
+    dialog.reject()
+    qtbot.waitUntil(lambda: window.findChild(ShortcutsDialog) is None)
+
+    # An actual editor inside the table must still receive typed question marks.
+    item = QTableWidgetItem("")
+    table.setItem(0, 0, item)
+    table.openPersistentEditor(item)
+    editor = table.findChild(QLineEdit)
+    assert editor is not None
+    qapp.setActiveWindow(window)
+    editor.setFocus()
+    qtbot.waitUntil(editor.hasFocus)
+    qtbot.keyClicks(editor, "?")
+    assert editor.text() == "?"
+    assert window.findChild(ShortcutsDialog) is None
+
+
+def test_builtin_groups_preserve_plugin_menu_entries(qtbot: QtBot) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    for group in ("Welcome", "Recent recordings"):
+        window.register_action(f"{group}/Plugin action in {group}", "Ctrl+J")
+    window.show_shortcuts()
+    dialog = window.findChild(ShortcutsDialog)
+    assert dialog is not None
+    labels = [label.text() for label in dialog.findChildren(QLabel)]
+    assert "Plugin action in Welcome" in labels
+    assert "Plugin action in Recent recordings" in labels
+    assert "Open selected recording" in labels
+    dialog.reject()
+
+
+def test_playback_actions_require_a_recording(qtbot: QtBot) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    assert all(not action.isEnabled() for action in window.playback_actions)
+    assert window.get_action("Help/Keyboard shortcuts").isEnabled()
+    window.on_recording_opened()
+    assert all(action.isEnabled() for action in window.playback_actions)
+    window.on_recording_closed()
+    assert all(not action.isEnabled() for action in window.playback_actions)
+
+
+@pytest.mark.parametrize("shift", [Qt.NoModifier, Qt.ShiftModifier])
+def test_question_mark_preserves_configured_timeline_event(
+    qtbot: QtBot,
+    qapp: MockNeonPlayerApp,
+    monkeypatch: pytest.MonkeyPatch,
+    shift: Qt.KeyboardModifier,
+) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    monkeypatch.setattr(qapp, "main_window", window, raising=False)
+    monkeypatch.setattr(qapp, "args", SimpleNamespace(job=None))
+    plugin = EventsPlugin()
+    event = EventType.from_name("trial.begin")
+    event.shortcut = "?"
+    plugin._event_types_by_name = {event.name: event}
+    window.timeline_dock.show()
+    window.show()
+    qapp.setActiveWindow(window)
+    timeline = window.timeline
+    timeline.setFocus()
+    qtbot.waitUntil(timeline.hasFocus)
+    with patch.object(plugin, "_add_event") as add_event:
+        qtbot.keyClick(timeline, Qt.Key.Key_Question, shift)
+        add_event.assert_called_once_with(event)
+    assert window.findChild(ShortcutsDialog) is None
+
+    # Changing the binding restores ? help without reopening the recording.
+    event.shortcut = "X"
+    qtbot.keyClick(timeline, Qt.Key.Key_Question, shift)
+    dialog = window.findChild(ShortcutsDialog)
+    assert dialog is not None
+    dialog.reject()
+    plugin.deleteLater()
