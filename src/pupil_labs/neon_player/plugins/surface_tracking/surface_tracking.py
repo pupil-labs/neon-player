@@ -181,6 +181,7 @@ class SurfaceTrackingPlugin(Plugin):
             surface.marker_edit_changed.disconnect()
             surface.locations_invalidated.disconnect()
             surface.cleanup_widgets()
+            surface.close_preview()
 
         self._surfaces.clear()
         self.scene_size = (0, 0)
@@ -259,6 +260,8 @@ class SurfaceTrackingPlugin(Plugin):
         self.marker_cache_file = self.require_cache_path() / "markers.npy"
         self.surface_cache_file = self.require_cache_path() / "surfaces.npy"
         self.attempt_marker_cache_load()
+        for surface in self.surfaces:
+            surface.sync_preview()
 
     def attempt_marker_cache_load(self) -> None:
         if self.marker_cache_file.exists():
@@ -860,6 +863,8 @@ class SurfaceTrackingPlugin(Plugin):
                 surface.defining_frame_index = int(frame_idx)
                 self._start_bg_surface_locator(surface)
 
+            surface.sync_preview()
+
         for surface in removed_surfaces:
             if surface.edit:
                 for marker_widget in self.marker_edit_widgets.values():
@@ -869,6 +874,7 @@ class SurfaceTrackingPlugin(Plugin):
             surface.locations_invalidated.disconnect()
 
             surface.cleanup_widgets()
+            surface.close_preview()
 
             surface_files = [
                 "surface.pkl",

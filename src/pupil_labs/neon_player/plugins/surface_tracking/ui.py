@@ -2,12 +2,22 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import numpy.typing as npt
-from PySide6.QtCore import QPointF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QIcon, QMouseEvent, QPainter, QPaintEvent, QPixmap
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QIcon,
+    QImage,
+    QMouseEvent,
+    QPainter,
+    QPaintEvent,
+    QPixmap,
+    QResizeEvent,
+)
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizeGrip,
+    QSizePolicy,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -16,7 +26,6 @@ from qt_property_widgets.widgets import PropertyForm
 
 from pupil_labs import neon_player
 from pupil_labs.neon_player import Plugin
-from pupil_labs.neon_player.plugins.gaze import GazeDataPlugin
 from pupil_labs.neon_player.ui.timeline_dock_tooltips import (
     TimelineBarSeriesHover,
     TimelineTooltipContext,
@@ -204,35 +213,129 @@ class SurfaceHandle(QWidget):
         self.position_changed.emit(self.new_pos)
 
 
-class SurfaceViewWidget(VideoRenderWidget):
+class SurfaceViewWidget(QWidget):
     def __init__(
         self,
         surface: "TrackedSurface",
+        parent: QWidget | None = None,
     ) -> None:
-        super().__init__()
-
+        super().__init__(parent)
+        self.setMinimumSize(80, 60)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.surface = surface
         self.surface.changed.connect(self.refit_rect)
         self.surface.surface_location_changed.connect(self.update)
+        neon_player.instance().position_changed.connect(self.update)
+        for name in ("GazeDataPlugin", "ExternalCameraPlugin"):
+            plugin = Plugin.get_instance_by_name(name)
+            if plugin is not None:
+                plugin.changed.connect(self.update)
 
         self.tracker_plugin = surface.tracker_plugin
 
-        self.refit_rect()
-
     def refit_rect(self) -> None:
-        self.fit_rect(QSize(*self.surface.preview_options.render_size))
         self.update()
 
     def paintEvent(self, _event: QPaintEvent) -> None:
-        painter = QPainter(self)
-        if self.tracker_plugin.is_time_gray() or self.surface.location is None:
-            painter.fillRect(0, 0, self.width(), self.height(), Qt.GlobalColor.gray)
-            return
-
-        painter.fillRect(0, 0, self.width(), self.height(), Qt.GlobalColor.black)
-        self.transform_painter(painter)
-        self.surface.render(painter, neon_player.instance().current_ts)
+        layer = None
+        if isinstance(self, SurfacePipWidget):
+            layer = QImage(
+                self.size() * self.devicePixelRatioF(),
+                QImage.Format.Format_ARGB32_Premultiplied,
+            )
+            layer.setDevicePixelRatio(self.devicePixelRatioF())
+            layer.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(layer) if layer is not None else QPainter(self)
+        width, height = self.surface.preview_options.render_size
+        if (
+            width <= 0
+            or height <= 0
+            or self.tracker_plugin.is_time_gray()
+            or self.surface.location is None
+        ):
+            if layer is None:
+                painter.fillRect(self.rect(), Qt.GlobalColor.gray)
+        else:
+            if layer is None:
+                painter.fillRect(self.rect(), Qt.GlobalColor.black)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            scale = min(self.width() / width, self.height() / height)
+            painter.translate(
+                (self.width() - width * scale) / 2,
+                (self.height() - height * scale) / 2,
+            )
+            painter.scale(scale, scale)
+            self.surface.render(painter, neon_player.instance().current_ts)
         painter.end()
+        if layer is not None:
+            painter = QPainter(self)
+            painter.setOpacity(1 - self.surface.pip_transparency / 100)
+            painter.drawImage(0, 0, layer)
+            painter.end()
+
+
+class SurfacePipWidget(SurfaceViewWidget):
+    """A movable, resizable surface preview above the scene video."""
+
+    def __init__(self, surface: "TrackedSurface", parent: QWidget) -> None:
+        super().__init__(surface, parent)
+        self.setWindowFlags(Qt.WindowType.SubWindow)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setStyleSheet("background: transparent;")
+        self.setCursor(Qt.CursorShape.SizeAllCursor)
+        self._drag_offset: QPoint | None = None
+        self.grip = QSizeGrip(self)
+        self.grip.setFixedSize(16, 16)
+        parent.installEventFilter(self)
+        width, height = surface.preview_options.render_size
+        pip_width = max(160, parent.width() // 3)
+        self.resize(pip_width, int(pip_width * height / width) if width > 0 else 120)
+        self.move(
+            parent.width() - self.width() - 16, parent.height() - self.height() - 16
+        )
+        self._keep_in_bounds()
+
+    def _keep_in_bounds(self) -> None:
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        self.resize(
+            min(self.width(), parent.width()), min(self.height(), parent.height())
+        )
+        self.move(
+            max(0, min(self.x(), parent.width() - self.width())),
+            max(0, min(self.y(), parent.height() - self.height())),
+        )
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self.parentWidget() and event.type() == QEvent.Type.Resize:
+            self._keep_in_bounds()
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self.grip.move(
+            self.width() - self.grip.width(), self.height() - self.grip.height()
+        )
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = event.position().toPoint()
+            self.raise_()
+            event.accept()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if (
+            self._drag_offset is not None
+            and event.buttons() & Qt.MouseButton.LeftButton
+        ):
+            self.move(self.pos() + event.position().toPoint() - self._drag_offset)
+            self._keep_in_bounds()
+            event.accept()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        self._drag_offset = None
+        event.accept()
 
 
 class SurfaceViewWindow(QSplitter):
@@ -254,12 +357,3 @@ class SurfaceViewWindow(QSplitter):
         self.options_container_layout.addStretch()
 
         self.addWidget(self.options_container)
-
-        surface.preview_options.changed.connect(surface.changed.emit)
-        surface.changed.connect(self.view_widget.refit_rect)
-
-        gaze_plugin = Plugin.get_instance_by_name("GazeDataPlugin")
-        assert isinstance(gaze_plugin, GazeDataPlugin), (
-            "Surface view requires a gaze data plugin"
-        )
-        gaze_plugin.changed.connect(self.view_widget.refit_rect)

@@ -13,9 +13,9 @@ from pupil_labs.camera import perspective_transform
 from pupil_labs.marker_mapper import utils
 from pupil_labs.marker_mapper.surface import Surface, normalized_corners
 from pupil_labs.neon_recording.timeseries.gaze import GazeArray
-from PySide6.QtCore import QObject, QPointF, QSize, Signal
+from PySide6.QtCore import QEvent, QObject, QPointF, QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QImage, QPainter, QPixmap
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QDockWidget, QFileDialog
 from qt_property_widgets.utilities import (
     PersistentPropertiesMixin,
     action_params,
@@ -35,7 +35,7 @@ from pupil_labs.neon_player.plugins.gaze import (
 from pupil_labs.neon_player.plugins.surface_tracking import surface_tracking
 from pupil_labs.neon_player.utilities import qimage_from_frame
 
-from .ui import SurfaceHandle, SurfaceViewWindow
+from .ui import SurfaceHandle, SurfacePipWidget, SurfaceViewWidget, SurfaceViewWindow
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +44,13 @@ if TYPE_CHECKING:
         SurfaceLocation,
         SurfaceTrackingPlugin,
     )
+
+
+class SurfaceDisplayMode(Enum):
+    OFF = "Off"
+    WINDOW = "Separate window"
+    PIP = "Picture-in-Picture"
+    DOCKED = "Docked"
 
 
 class ColorMap(Enum):
@@ -185,6 +192,8 @@ class TrackedSurface(PersistentPropertiesMixin, QObject):
         self._uid = ""
         self._name = ""
         self._can_edit = False
+        self._display_mode = SurfaceDisplayMode.OFF
+        self._pip_transparency = 0
         self._preview_options = SurfaceViewDisplayOptions()
         self._preview_options._tracked_surface = self
         self._preview_options.changed.connect(self.changed.emit)
@@ -201,6 +210,8 @@ class TrackedSurface(PersistentPropertiesMixin, QObject):
         self._location: SurfaceLocation | None = None
 
         self.preview_window: SurfaceViewWindow | None = None
+        self.preview_dock: QDockWidget | None = None
+        self.pip_widget: SurfacePipWidget | None = None
         self.handle_widgets: dict[tuple[int, int], SurfaceHandle] = {}
         self.corner_positions: dict[tuple[int, int], npt.NDArray[np.float64]] = {}
         self.jobs: list[BackgroundJob] = []
@@ -364,6 +375,9 @@ class TrackedSurface(PersistentPropertiesMixin, QObject):
             timeline.remove_timeline_plot(f"Surface Gaze: {self._name}")
 
         self._name = name
+        for view in (self.preview_window, self.preview_dock):
+            if view is not None:
+                view.setWindowTitle(f"Surface: {name}")
 
         if self.has_tracker_plugin:
             tracker_plugin = self.tracker_plugin
@@ -516,13 +530,115 @@ class TrackedSurface(PersistentPropertiesMixin, QObject):
             return False
 
     @property
-    @property_params(widget=None)
+    @property_params(label="Display")
+    def display_mode(self) -> SurfaceDisplayMode:
+        return self._display_mode
+
+    @display_mode.setter
+    def display_mode(self, value: SurfaceDisplayMode) -> None:
+        value = SurfaceDisplayMode(value)
+        if self._display_mode == value:
+            return
+        self._display_mode = value
+        self.sync_preview()
+        self.changed.emit()
+
+    def _pip_controls_visible(self) -> bool:
+        return self.display_mode is SurfaceDisplayMode.PIP
+
+    @property
+    @property_params(
+        label="PiP transparency (%)",
+        min=0,
+        max=100,
+        step=5,
+        visibility_source="_pip_controls_visible",
+        visibility_changed_signal="changed",  # type: ignore[arg-type] # qt-property-widgets expects a signal name.
+    )
+    def pip_transparency(self) -> int:
+        return self._pip_transparency
+
+    @pip_transparency.setter
+    def pip_transparency(self, value: int) -> None:
+        self._pip_transparency = max(0, min(100, int(value)))
+        self.changed.emit()
+
+    def _inline_preview_options(self) -> bool:
+        return self.display_mode in (SurfaceDisplayMode.PIP, SurfaceDisplayMode.DOCKED)
+
+    @property
+    @property_params(
+        label="View settings",
+        visibility_source="_inline_preview_options",
+        visibility_changed_signal="changed",  # type: ignore[arg-type] # qt-property-widgets expects a signal name.
+    )
     def preview_options(self) -> SurfaceViewDisplayOptions:
         return self._preview_options
 
     @preview_options.setter
     def preview_options(self, value: SurfaceViewDisplayOptions) -> None:
+        if value is self._preview_options:
+            return
+        self._preview_options.changed.disconnect(self.changed.emit)
         self._preview_options = value
+        value._tracked_surface = self
+        value.changed.connect(self.changed.emit)
+
+    def close_preview(self) -> None:
+        views = (self.preview_window, self.preview_dock, self.pip_widget)
+        self.preview_window = None
+        self.preview_dock = None
+        self.pip_widget = None
+        for view in views:
+            if view is not None:
+                view.close()
+                view.deleteLater()
+
+    def sync_preview(self) -> None:
+        self.close_preview()
+        app = neon_player.instance(required=False)
+        if (
+            app is None
+            or app.headless
+            or getattr(self, "_setting_state", False)
+            or app.recording is None
+            or not self.has_tracker_plugin
+            or self.display_mode is SurfaceDisplayMode.OFF
+        ):
+            return
+
+        if self.display_mode is SurfaceDisplayMode.WINDOW:
+            self.preview_window = SurfaceViewWindow(self)
+            self.preview_window.setWindowTitle(f"Surface: {self.name}")
+            self.preview_window.installEventFilter(self)
+            self.preview_window.resize(800, 400)
+            self.preview_window.show()
+        elif self.display_mode is SurfaceDisplayMode.DOCKED:
+            self.preview_dock = QDockWidget(f"Surface: {self.name}", app.main_window)
+            self.preview_dock.setObjectName(f"SurfacePreview-{self.uid}")
+            self.preview_dock.setWidget(SurfaceViewWidget(self))
+            self.preview_dock.installEventFilter(self)
+            app.main_window.addDockWidget(
+                Qt.DockWidgetArea.RightDockWidgetArea, self.preview_dock
+            )
+            self.preview_dock.show()
+            app.main_window.resizeDocks(
+                [self.preview_dock], [320], Qt.Orientation.Horizontal
+            )
+            app.main_window.resizeDocks(
+                [self.preview_dock], [240], Qt.Orientation.Vertical
+            )
+        else:
+            self.pip_widget = SurfacePipWidget(self, app.main_window.video_widget)
+            self.pip_widget.show()
+            self.pip_widget.raise_()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.Close and (
+            watched is self.preview_window or watched is self.preview_dock
+        ):
+            self.display_mode = SurfaceDisplayMode.OFF
+        return super().eventFilter(watched, event)
 
     def map_points_by_time(
         self, points: npt.ArrayLike, timestamps: npt.ArrayLike
@@ -765,9 +881,15 @@ class TrackedSurface(PersistentPropertiesMixin, QObject):
         icon=QIcon.fromTheme("window-new"),
     )
     def view_surface(self) -> None:
-        self.preview_window = SurfaceViewWindow(self)
-        self.preview_window.show()
-        self.preview_window.resize(800, 400)
+        if self.display_mode is SurfaceDisplayMode.OFF:
+            self.display_mode = SurfaceDisplayMode.WINDOW
+        else:
+            view = self.preview_window or self.preview_dock or self.pip_widget
+            if view is not None:
+                view.show()
+                view.raise_()
+            else:
+                self.sync_preview()
 
     @action
     @action_params(
