@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QComboBox,
+    QDialogButtonBox,
     QDoubleSpinBox,
     QGridLayout,
     QLabel,
@@ -67,6 +68,50 @@ def test_shortcut_dialog_stays_compact_when_content_fits(
         dialog.reject()
         qtbot.waitUntil(lambda: window.findChild(ShortcutsDialog) is None)
     assert heights[0] == heights[1]
+
+
+@pytest.mark.parametrize("width", [720, 900])
+def test_shortcut_dialog_fits_final_viewport_and_preserves_manual_resize(
+    qtbot: QtBot, width: int
+) -> None:
+    player = QWidget()
+    qtbot.addWidget(player)
+    player.resize(1600, 1000)
+    dialog = ShortcutsDialog(
+        {
+            f"Group {group}": {
+                f"Action {i}: go to the next item without changing the selection": [
+                    QKeySequence("X")
+                ]
+                for i in range(3)
+            }
+            for group in range(3)
+        },
+        player,
+    )
+    qtbot.addWidget(dialog)
+    initial_height = dialog.height()
+    # Model screen constraints and control metrics finalized after construction.
+    dialog.resize(width, initial_height)
+    buttons = dialog.findChild(QDialogButtonBox)
+    assert buttons is not None
+    buttons.setMinimumHeight(buttons.sizeHint().height() + 11)
+    dialog.show()
+    qtbot.wait(10)
+    scroll = dialog.findChild(QScrollArea)
+    assert scroll is not None
+    content = scroll.widget()
+    assert content is not None
+    assert initial_height < dialog.height() < round(player.height() * 0.9)
+    assert scroll.verticalScrollBar().maximum() == 0
+    assert scroll.viewport().height() == content.heightForWidth(
+        scroll.viewport().width()
+    )
+
+    manual_height = dialog.height() + 30
+    dialog.resize(dialog.width(), manual_height)
+    qtbot.wait(10)
+    assert dialog.height() == manual_height
 
 
 @pytest.mark.parametrize("shift", [Qt.NoModifier, Qt.ShiftModifier])

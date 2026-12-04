@@ -1,5 +1,5 @@
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeySequence
+from PySide6.QtGui import QKeySequence, QShowEvent
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -122,3 +122,17 @@ class ShortcutsDialog(QDialog):
         )
         max_height = round(parent.height() * 0.9) if parent is not None else 600
         self.resize(width, min(max_height, height + chrome_height))
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        # Screen constraints and native control heights are now applied.
+        scroll = self.findChild(QScrollArea)
+        assert scroll is not None
+        content = scroll.widget()
+        assert content is not None
+        # Ignore a temporary vertical scrollbar when measuring wrapped content.
+        height = content.heightForWidth(scroll.maximumViewportSize().width())
+        chrome_height = self.height() - scroll.viewport().height()
+        parent = self.parentWidget()
+        max_height = round(parent.height() * 0.9) if parent is not None else 600
+        self.resize(self.width(), min(max_height, height + chrome_height))
