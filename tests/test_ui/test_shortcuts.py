@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QLabel,
     QLineEdit,
-    QMenuBar,
     QPlainTextEdit,
     QScrollArea,
     QSpinBox,
@@ -21,30 +20,12 @@ from PySide6.QtWidgets import (
 )
 from pytestqt.qtbot import QtBot
 
+from pupil_labs.neon_player.managers.shortcuts import ShortcutEntry
 from pupil_labs.neon_player.plugins import Plugin
 from pupil_labs.neon_player.plugins.events import EventsPlugin, EventType
 from pupil_labs.neon_player.ui.main_window import MainWindow
-from pupil_labs.neon_player.ui.shortcuts import ShortcutsDialog, menu_shortcuts
+from pupil_labs.neon_player.ui.shortcuts import ShortcutsDialog
 from tests.conftest import MockNeonPlayerApp
-
-
-def test_menu_shortcuts_follow_registered_actions(qtbot: QtBot) -> None:
-    menu = QMenuBar()
-    qtbot.addWidget(menu)
-    playback = menu.addMenu("&Playback")
-    play = playback.addAction("&Play / Pause")
-    play.setShortcut("Space")
-    playback.addAction("No shortcut")
-    camera_menu = playback.addMenu("External camera")
-    camera = camera_menu.addAction("Next frame")
-    camera.setShortcuts([QKeySequence("Shift+L"), QKeySequence("Ctrl+L")])
-
-    groups = menu_shortcuts(menu)
-    assert groups["Playback"] == {"Play / Pause": [QKeySequence("Space")]}
-    assert groups["Playback / External camera"]["Next frame"] == camera.shortcuts()
-    camera_menu.removeAction(camera)
-    play.setShortcut("P")
-    assert menu_shortcuts(menu) == {"Playback": {"Play / Pause": [QKeySequence("P")]}}
 
 
 @pytest.mark.parametrize("player_height", [600, 800])
@@ -80,9 +61,9 @@ def test_shortcut_dialog_fits_final_viewport_and_preserves_manual_resize(
     dialog = ShortcutsDialog(
         {
             f"Group {group}": {
-                f"Action {i}: go to the next item without changing the selection": [
-                    QKeySequence("X")
-                ]
+                f"Action {i}: go to the next item without changing the selection": (
+                    ShortcutEntry([QKeySequence("X")])
+                )
                 for i in range(3)
             }
             for group in range(3)
@@ -208,7 +189,7 @@ def test_plugin_shortcuts_refresh_on_open(
     event.shortcut = "x"
     unbound = EventType.from_name("unbound")
     plugin._event_types_by_name = {event.name: event, unbound.name: unbound}
-    monkeypatch.setattr(qapp, "plugins_by_class", {"EventsPlugin": plugin})
+    monkeypatch.setattr(qapp, "plugins", [plugin])
     assert Plugin.get_shortcuts(plugin) == {}
     assert plugin.get_shortcuts() == {
         "Create trial.begin (timeline focused)": [QKeySequence("x")]
@@ -220,7 +201,7 @@ def test_plugin_shortcuts_refresh_on_open(
         assert dialog is not None
         badges = dialog.findChildren(QLabel, "ShortcutKey")
         assert any(badge.property("plugin") for badge in badges) == (
-            external and bool(qapp.plugins_by_class)
+            external and bool(qapp.plugins)
         )
         assert any(not badge.property("plugin") for badge in badges)
         labels = [label.text() for label in dialog.findChildren(QLabel)]
@@ -233,17 +214,19 @@ def test_plugin_shortcuts_refresh_on_open(
     labels = labels_on_open()
     assert "Y" in labels
     assert "X" not in labels
-    qapp.plugins_by_class.clear()
+    qapp.plugins.clear()
     assert "Events" not in labels_on_open()
 
 
 def test_shortcut_groups_stack_without_shared_row_gaps(qtbot: QtBot) -> None:
     dialog = ShortcutsDialog(
         {
-            "Tall group": {f"Action {i}": [QKeySequence(str(i))] for i in range(8)},
-            "Short group": {"One action": [QKeySequence("A")]},
-            "Another group": {"Another action": [QKeySequence("B")]},
-            "Stacked group": {"Stacked action": [QKeySequence("C")]},
+            "Tall group": {
+                f"Action {i}": ShortcutEntry([QKeySequence(str(i))]) for i in range(8)
+            },
+            "Short group": {"One action": ShortcutEntry([QKeySequence("A")])},
+            "Another group": {"Another action": ShortcutEntry([QKeySequence("B")])},
+            "Stacked group": {"Stacked action": ShortcutEntry([QKeySequence("C")])},
         }
     )
     qtbot.addWidget(dialog)
@@ -269,11 +252,12 @@ def test_plugin_colors_do_not_recolor_builtin_keys_in_shared_group(
     dialog = ShortcutsDialog(
         {
             "Playback": {
-                "Play": [QKeySequence("Space")],
-                "Next camera frame": [QKeySequence("Shift+L")],
+                "Play": ShortcutEntry([QKeySequence("Space")]),
+                "Next camera frame": ShortcutEntry(
+                    [QKeySequence("Shift+L")], builtin=False
+                ),
             }
         },
-        plugin_entries={("Playback", "Next camera frame")},
     )
     qtbot.addWidget(dialog)
     badges = {
@@ -297,7 +281,12 @@ def test_large_shortcut_groups_remain_scrollable(
         qtbot.addWidget(player)
         player.resize(1600, player_height)
     dialog = ShortcutsDialog(
-        {"Many events": {f"Create event {i}": [QKeySequence("X")] for i in range(100)}},
+        {
+            "Many events": {
+                f"Create event {i}": ShortcutEntry([QKeySequence("X")])
+                for i in range(100)
+            }
+        },
         player,
     )
     expected_height = round(player.height() * 0.9) if player is not None else 600
@@ -317,7 +306,12 @@ def test_shortcut_dialog_grows_past_old_cap_only_when_content_requires_it(
     qtbot.addWidget(player)
     player.resize(1600, 1000)
     dialog = ShortcutsDialog(
-        {"Events": {f"Create event {i}": [QKeySequence("X")] for i in range(20)}},
+        {
+            "Events": {
+                f"Create event {i}": ShortcutEntry([QKeySequence("X")])
+                for i in range(20)
+            }
+        },
         player,
     )
     qtbot.addWidget(dialog)
@@ -329,8 +323,7 @@ def test_alternative_shortcuts_have_separate_native_right_aligned_badges(
 ) -> None:
     keys = [QKeySequence("/"), QKeySequence("Shift+H"), QKeySequence("Ctrl+K, Ctrl+C")]
     dialog = ShortcutsDialog(
-        {"External camera": {"Alternatives": keys}},
-        plugin_entries={("External camera", "Alternatives")},
+        {"External camera": {"Alternatives": ShortcutEntry(keys, builtin=False)}},
     )
     qtbot.addWidget(dialog)
     badges = dialog.findChildren(QLabel, "ShortcutKey")
@@ -354,7 +347,7 @@ def test_legacy_plugin_strings_use_native_key_symbols(
     monkeypatch.setattr(
         plugin, "get_shortcuts", lambda: {"Previous external camera frame": "Shift+H"}
     )
-    monkeypatch.setattr(qapp, "plugins_by_class", {"ExternalCameraPlugin": plugin})
+    monkeypatch.setattr(qapp, "plugins", [plugin])
     window.show_shortcuts()
     dialog = window.findChild(ShortcutsDialog)
     assert dialog is not None
@@ -371,15 +364,15 @@ def test_recent_navigation_shortcuts_are_separate_actions(qtbot: QtBot) -> None:
         window.show_shortcuts()
     groups = dialog.call_args.args[0]
     recent = groups["Recent recordings"]
-    assert recent["Move selection up"] == [
+    assert recent["Move selection up"].keys == [
         QKeySequence(Qt.Key.Key_Up),
         QKeySequence("K"),
     ]
-    assert recent["Move selection down"] == [
+    assert recent["Move selection down"].keys == [
         QKeySequence(Qt.Key.Key_Down),
         QKeySequence("J"),
     ]
-    assert recent["Search (table focused)"] == [QKeySequence("/")]
+    assert recent["Search (table focused)"].keys == [QKeySequence("/")]
     assert "Move selection up / down" not in recent
 
 

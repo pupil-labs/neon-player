@@ -1,7 +1,6 @@
 import logging
 import typing
 import webbrowser
-from collections.abc import Mapping
 from pathlib import Path
 
 from pupil_labs.neon_recording import NeonRecording
@@ -57,11 +56,12 @@ from qt_property_widgets.widgets import PropertyForm
 
 from pupil_labs import neon_player
 from pupil_labs.neon_player import Plugin, asset_path
+from pupil_labs.neon_player.managers.shortcuts import ShortcutManager
 from pupil_labs.neon_player.ui import QtShortcutType
 from pupil_labs.neon_player.ui.console import LOG_COLORS, ConsoleWindow
 from pupil_labs.neon_player.ui.release_notes import ReleaseNotesDialog
 from pupil_labs.neon_player.ui.settings_panel import SettingsPanel
-from pupil_labs.neon_player.ui.shortcuts import ShortcutsDialog, menu_shortcuts
+from pupil_labs.neon_player.ui.shortcuts import ShortcutsDialog
 from pupil_labs.neon_player.ui.splash import SplashWidget
 from pupil_labs.neon_player.ui.timeline_dock import TimeLineDock
 from pupil_labs.neon_player.ui.update_notification import UpdatePill
@@ -532,6 +532,13 @@ class MainWindow(QMainWindow):
             self.timeline, "", Qt.DockWidgetArea.BottomDockWidgetArea
         )
 
+        self.shortcut_manager = ShortcutManager(self.menuBar())
+        self.shortcuts_key = QShortcut(self)
+        self.shortcuts_key.setKeys([QKeySequence("?"), QKeySequence("Shift+?")])
+        self.shortcuts_key.setAutoRepeat(False)
+        self.shortcuts_key.activated.connect(self.show_shortcuts)
+        app.focusChanged.connect(self.update_shortcuts_key)
+
         self.register_action(
             "&Help/&Online documentation", on_triggered=self.on_documentation_action
         )
@@ -539,11 +546,6 @@ class MainWindow(QMainWindow):
         self.register_action(
             "&Help/&Keyboard shortcuts", on_triggered=self.show_shortcuts
         )
-        self.shortcuts_key = QShortcut(self)
-        self.shortcuts_key.setKeys([QKeySequence("?"), QKeySequence("Shift+?")])
-        self.shortcuts_key.setAutoRepeat(False)
-        self.shortcuts_key.activated.connect(self.show_shortcuts)
-        app.focusChanged.connect(self.update_shortcuts_key)
         self.update_shortcuts_key()
         self.register_action(
             "&Help/&Show release notes", None, self.on_release_notes_action
@@ -623,54 +625,10 @@ class MainWindow(QMainWindow):
         )
 
     def show_shortcuts(self) -> None:
-        groups = menu_shortcuts(self.menuBar())
-        groups.setdefault("Help", {})["Keyboard shortcuts (outside text fields)"] = [
-            QKeySequence("?")
-        ]
-        groups.setdefault("Welcome", {}).update(
-            {"Recent recordings": [QKeySequence("R")]}
+        shortcuts = self.shortcut_manager.collect_shortcuts(
+            neon_player.instance().plugins
         )
-        groups.setdefault("Recent recordings", {}).update(
-            {
-                "Move selection up": [QKeySequence(Qt.Key.Key_Up), QKeySequence("K")],
-                "Move selection down": [
-                    QKeySequence(Qt.Key.Key_Down),
-                    QKeySequence("J"),
-                ],
-                "Open selected recording": [
-                    QKeySequence(Qt.Key.Key_Return),
-                    QKeySequence(Qt.Key.Key_Enter),
-                ],
-                "Search (table focused)": [QKeySequence(Qt.Key.Key_Slash)],
-                "Clear search / focus table": [QKeySequence(Qt.Key.Key_Escape)],
-            }
-        )
-        plugin_entries: set[tuple[str, str]] = set()
-        for plugin in neon_player.instance().plugins_by_class.values():
-            try:
-                # Accept single-string declarations from existing external plugins.
-                shortcuts: Mapping[str, list[QKeySequence] | str] = (
-                    plugin.get_shortcuts()
-                )
-                if shortcuts:
-                    group = plugin.get_label()
-                    groups.setdefault(group, {}).update(
-                        {
-                            description: [QKeySequence(keys)]
-                            if isinstance(keys, str)
-                            else keys
-                            for description, keys in shortcuts.items()
-                        }
-                    )
-                    if not type(plugin).__module__.startswith(
-                        "pupil_labs.neon_player.plugins."
-                    ):
-                        plugin_entries.update(
-                            (group, description) for description in shortcuts
-                        )
-            except Exception:
-                logger.exception("Could not read shortcuts for %s", plugin.get_label())
-        ShortcutsDialog(groups, self, plugin_entries=plugin_entries).open()
+        ShortcutsDialog(shortcuts, self).open()
 
     def reset_docks(self) -> None:
         docks_and_areas = {
@@ -900,7 +858,7 @@ class MainWindow(QMainWindow):
     def register_action(
         self,
         action_path: str,
-        shortcut: QtShortcutType = None,
+        shortcut: QtShortcutType | None = None,
         on_triggered: typing.Callable[[], object] | None = None,
     ) -> QAction:
         menu_path, action_name = action_path.rsplit("/", 1)

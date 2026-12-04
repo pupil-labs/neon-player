@@ -7,38 +7,19 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLayout,
-    QMenu,
-    QMenuBar,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-
-def menu_shortcuts(menu: QMenu | QMenuBar) -> dict[str, dict[str, list[QKeySequence]]]:
-    """Read current menu shortcuts, including actions registered by plugins."""
-    groups: dict[str, dict[str, list[QKeySequence]]] = {}
-
-    def collect(menu: QMenu | QMenuBar, path: str = "") -> None:
-        for action in menu.actions():
-            name = action.text().replace("&", "")
-            submenu: QMenu | None = QMenu.menuInAction(action)
-            if submenu is not None:
-                collect(submenu, f"{path} / {name}" if path else name)
-            elif action.shortcuts():
-                groups.setdefault(path, {})[name] = action.shortcuts()
-
-    collect(menu)
-    return groups
+from pupil_labs.neon_player.managers.shortcuts import ShortcutRegistry
 
 
 class ShortcutsDialog(QDialog):
     def __init__(
         self,
-        groups: dict[str, dict[str, list[QKeySequence]]],
+        groups: ShortcutRegistry,
         parent: QWidget | None = None,
-        *,
-        plugin_entries: set[tuple[str, str]] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Keyboard Shortcuts")
@@ -78,19 +59,17 @@ class ShortcutsDialog(QDialog):
             heading.setTextFormat(Qt.TextFormat.PlainText)
             heading.setObjectName("ShortcutHeading")
             section.addWidget(heading, 0, 0, 1, 2)
-            for row, (description, keys) in enumerate(shortcuts.items(), start=1):
+            for row, (description, entry) in enumerate(shortcuts.items(), start=1):
                 label = QLabel(description)
                 label.setTextFormat(Qt.TextFormat.PlainText)
                 label.setWordWrap(True)
                 badges = QHBoxLayout()
                 badges.setSpacing(6)
-                for key in keys:
+                for key in entry.keys:
                     badge = QLabel(key.toString(QKeySequence.SequenceFormat.NativeText))
                     badge.setTextFormat(Qt.TextFormat.PlainText)
                     badge.setObjectName("ShortcutKey")
-                    badge.setProperty(
-                        "plugin", (group, description) in (plugin_entries or ())
-                    )
+                    badge.setProperty("plugin", not entry.builtin)
                     badges.addWidget(badge)
                 section.addWidget(label, row, 0)
                 section.addLayout(badges, row, 1, Qt.AlignmentFlag.AlignRight)

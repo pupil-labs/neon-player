@@ -1,11 +1,12 @@
 import json
 import typing as T
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from numpyencoder import NumpyEncoder
 from pupil_labs.neon_recording import NeonRecording
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtGui import QAction, QKeySequence, QPainter
+from PySide6.QtGui import QAction, QPainter
 from PySide6.QtWidgets import QMessageBox
 from qt_property_widgets.utilities import PersistentPropertiesMixin, property_params
 from qt_property_widgets.widgets import PropertyForm
@@ -90,14 +91,17 @@ class Plugin(PersistentPropertiesMixin, QObject):
         app.aboutToQuit.connect(self.on_disabled)
 
     def register_action(
-        self, name: str, shortcut: QtShortcutType, func: T.Callable[..., object]
+        self,
+        name: str,
+        shortcut: QtShortcutType | None,
+        func: T.Callable[..., object],
     ) -> QAction:
         """Add an action to the application menu and optional keyboard shortcut.
 
         Args:
             name: Label shown for the action. Use '/' to indicate nesting
                 (e.g., `"Help/About"`).
-            shortcut: Keyboard shortcut, or ``None`` for no shortcut (default).
+            shortcut: Keyboard shortcut, or ``None`` for no shortcut.
             func: Function to call when the action is selected.
 
         Returns:
@@ -105,11 +109,14 @@ class Plugin(PersistentPropertiesMixin, QObject):
         """
         return self.app.main_window.register_action(name, shortcut, func)
 
-    def get_shortcuts(self) -> dict[str, list[QKeySequence]]:
+    def get_shortcuts(
+        self,
+    ) -> Mapping[str, QtShortcutType | Sequence[QtShortcutType]]:
         """Declare contextual shortcuts in the Keyboard Shortcuts window.
 
-        Map action descriptions to lists of alternative key sequences. Each
-        alternative is displayed in its own badge using native key symbols.
+        Map action descriptions to a shortcut or a list of alternative
+        shortcuts. Each alternative is displayed in its own badge using native
+        key symbols.
         Include any focus requirement in the description. Enabled plugins are
         queried each time the window opens, so bindings may reflect settings.
         This only documents shortcuts; the plugin still handles the keys.
@@ -119,9 +126,11 @@ class Plugin(PersistentPropertiesMixin, QObject):
 
         Example:
             ```python
-            def get_shortcuts(self) -> dict[str, list[QKeySequence]]:
-                return {"Previous camera frame": [QKeySequence("Shift+H")],
-                        "Next camera frame": [QKeySequence("Shift+L")]}
+            def get_shortcuts(self) -> dict[str, str | list[str]]:
+                return {
+                    "Previous camera frame": "Shift+H",
+                    "Next camera frame": ["Shift+L", "Right"],
+                }
             ```
         """
         return {}
@@ -135,7 +144,10 @@ class Plugin(PersistentPropertiesMixin, QObject):
         return self.app.main_window.unregister_action(name)
 
     def register_timeline_action(
-        self, name: str, shortcut: QtShortcutType, func: T.Callable[..., object]
+        self,
+        name: str,
+        shortcut: QtShortcutType | None,
+        func: T.Callable[..., object],
     ) -> QAction:
         """Add an action to the "Timeline" menu.
 
@@ -145,7 +157,7 @@ class Plugin(PersistentPropertiesMixin, QObject):
         Args:
             name: Label shown for the action. Use '/' to indicate nesting
                 (e.g., `"Add event/Event 1"`).
-            shortcut: Keyboard shortcut, or ``None`` for no shortcut (default).
+            shortcut: Keyboard shortcut, or ``None`` for no shortcut.
             func: Function to call when the action is selected.
         """
         return self.app.main_window.register_action(f"Timeline/{name}", shortcut, func)
