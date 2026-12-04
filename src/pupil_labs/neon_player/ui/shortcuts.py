@@ -12,13 +12,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from pupil_labs.neon_player.managers.shortcuts import ShortcutRegistry
+from pupil_labs.neon_player.managers.shortcuts import ShortcutGroups
 
 
 class ShortcutsDialog(QDialog):
     def __init__(
         self,
-        groups: ShortcutRegistry,
+        groups: ShortcutGroups,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)

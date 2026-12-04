@@ -20,13 +20,13 @@ class ShortcutEntry(NamedTuple):
     """False for shortcuts declared by plugins outside Neon Player."""
 
 
-type ShortcutRegistry = dict[str, dict[str, ShortcutEntry]]
+type ShortcutGroups = dict[str, dict[str, ShortcutEntry]]
 type ShortcutDeclarations = Mapping[str, QtShortcutType | Sequence[QtShortcutType]]
 
 
-def menu_shortcuts(menu: QMenu | QMenuBar) -> ShortcutRegistry:
+def menu_shortcuts(menu: QMenu | QMenuBar) -> ShortcutGroups:
     """Read current menu shortcuts, including actions registered by plugins."""
-    groups: ShortcutRegistry = {}
+    groups: ShortcutGroups = {}
 
     def collect(menu: QMenu | QMenuBar, path: str = "") -> None:
         for action in menu.actions():
@@ -41,7 +41,7 @@ def menu_shortcuts(menu: QMenu | QMenuBar) -> ShortcutRegistry:
     return groups
 
 
-def update(first: ShortcutRegistry, second: ShortcutRegistry) -> None:
+def update(first: ShortcutGroups, second: ShortcutGroups) -> None:
     for group, shortcuts in second.items():
         first.setdefault(group, {}).update(shortcuts)
 
@@ -62,7 +62,7 @@ def _normalize(
 
 def _registry(
     declarations: Mapping[str, ShortcutDeclarations], builtin: bool = True
-) -> ShortcutRegistry:
+) -> ShortcutGroups:
     return {
         group: {
             description: ShortcutEntry(_normalize(keys), builtin)
@@ -72,7 +72,7 @@ def _registry(
     }
 
 
-def collect_plugin_shortcuts(plugin: Plugin) -> ShortcutRegistry:
+def collect_plugin_shortcuts(plugin: Plugin) -> ShortcutGroups:
     shortcuts = plugin.get_shortcuts()
     if not shortcuts:
         return {}
@@ -103,7 +103,7 @@ class ShortcutManager:
     def collect_shortcuts(
         self,
         plugins: Iterable[Plugin],
-    ) -> ShortcutRegistry:
+    ) -> ShortcutGroups:
         shortcuts = menu_shortcuts(self.menu_bar)
         update(shortcuts, self.builtin_shortcuts)
         for plugin in plugins:
