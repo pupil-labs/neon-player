@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from pupil_labs.neon_recording import NeonRecording
-from PySide6.QtCore import QObject, Signal
-from PySide6.QtGui import QIcon, QKeyEvent
+from PySide6.QtCore import QEvent, QObject, Signal
+from PySide6.QtGui import QIcon, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import QMessageBox
 from qt_property_widgets.utilities import (
     FilePath,
@@ -268,6 +268,7 @@ class EventsPlugin(neon_player.Plugin):
             return
 
         self.get_timeline().key_pressed.connect(self._on_key_pressed)
+        self.get_timeline().installEventFilter(self)
         self.header_action = ListPropertyAppenderAction(
             "event_types", "+ Add event type"
         )
@@ -282,6 +283,27 @@ class EventsPlugin(neon_player.Plugin):
             raise RuntimeError("Invalid instance of EventsPlugin found")
 
         return plugin
+
+    def get_shortcuts(self) -> dict[str, list[QKeySequence]]:
+        return {
+            f"Create {event_type.name} (timeline focused)": [
+                QKeySequence(event_type.shortcut)
+            ]
+            for event_type in self._event_types_by_name.values()
+            if event_type.shortcut
+        }
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        # Preserve a configured timeline binding over the global shortcut help key.
+        if (
+            event.type() == QEvent.Type.ShortcutOverride
+            and isinstance(event, QKeyEvent)
+            and event.text() == "?"
+            and any(et.shortcut == "?" for et in self._event_types_by_name.values())
+        ):
+            event.accept()
+            return True
+        return super().eventFilter(watched, event)
 
     def _on_key_pressed(self, event: QKeyEvent) -> None:
         key_text = event.text().lower()

@@ -180,3 +180,19 @@ def test_status_log_handler_updates_on_main_thread(qtbot: QtBot) -> None:
         set_text.assert_not_called()
     finally:
         handler.close()
+
+
+def test_recording_tools_require_a_recording(qtbot: QtBot) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    actions = [
+        window.get_action("Tools/Reset docks"),
+        window.get_action("Timeline/Reset view"),
+        window.get_action("Tools/Browse recording folder"),
+        window.get_action("Tools/Browse recording settings and cache folder"),
+    ]
+    assert all(not action.isEnabled() for action in actions)
+    window.on_recording_opened()
+    assert all(action.isEnabled() for action in actions)
+    window.on_recording_closed()
+    assert all(not action.isEnabled() for action in actions)
