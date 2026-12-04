@@ -560,11 +560,13 @@ class MainWindow(QMainWindow):
         self.register_action("&File/&Quit", "Ctrl+q", self.on_quit_action)
 
         self.register_action("&Tools/&Console", "Ctrl+Alt+c", self.console_window.show)
-        self.register_action("&Tools/&Reset docks", None, self.reset_docks)
-        self.register_action(
+        reset_docks_action = self.register_action(
+            "&Tools/&Reset docks", None, self.reset_docks
+        )
+        browse_recording_action = self.register_action(
             "&Tools/&Browse recording folder", None, self.on_show_recording_folder
         )
-        self.register_action(
+        browse_cache_action = self.register_action(
             "&Tools/Browse recording &settings and cache folder",
             None,
             self.on_show_recording_cache,
@@ -606,7 +608,16 @@ class MainWindow(QMainWindow):
             ),
         ]
 
-        self.register_action("&Timeline/&Reset view", None, self.timeline.reset_view)
+        reset_view_action = self.register_action(
+            "&Timeline/&Reset view", None, self.timeline.reset_view
+        )
+        self.recording_actions = [
+            *self.playback_actions,
+            reset_docks_action,
+            reset_view_action,
+            browse_recording_action,
+            browse_cache_action,
+        ]
 
         self.setCorner(
             Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea
@@ -650,23 +661,21 @@ class MainWindow(QMainWindow):
         app.settings.last_displayed_update_version = self.update_pill.version_tag
 
     def on_recording_opened(self) -> None:
-        for action in self.playback_actions:
+        for action in self.recording_actions:
             action.setEnabled(True)
         self.recent_widget.search_input.clear()
         self.greeting_switcher.setCurrentIndex(1)
         self.timeline_dock.show()
         self.settings_dock.show()
-        self.menuBar().show()
         self.statusBar().show()
         QTimer.singleShot(1, self.timeline.reset_view)
 
     def on_recording_closed(self) -> None:
-        for action in self.playback_actions:
+        for action in self.recording_actions:
             action.setEnabled(False)
         self.greeting_switcher.setCurrentIndex(0)
         self.timeline_dock.hide()
         self.settings_dock.hide()
-        self.menuBar().show()
         if not self.update_pill.isVisible():
             self.statusBar().hide()
 
