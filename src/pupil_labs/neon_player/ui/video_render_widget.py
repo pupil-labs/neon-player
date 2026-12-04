@@ -109,8 +109,8 @@ class ScalingWidget(QOpenGLWidget):
         super().resizeEvent(event)
         self.adjust_size()
         for child in self.children():
-            assert isinstance(child, QWidget), "Scaling widget children must be widgets"
-            self.update_child_position(child)
+            if isinstance(child, QWidget):
+                self.update_child_position(child)
 
     def adjust_size(self) -> None:
         app = neon_player.instance()
