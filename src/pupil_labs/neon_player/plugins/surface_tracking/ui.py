@@ -276,6 +276,7 @@ class SurfacePipWidget(SurfaceViewWidget):
     def __init__(self, surface: "TrackedSurface", parent: QWidget) -> None:
         super().__init__(surface, parent)
         self._restoring_geometry = True
+        self._restored_geometry = QRect()
         self.setWindowFlags(Qt.WindowType.SubWindow)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setStyleSheet("background: transparent;")
@@ -321,12 +322,16 @@ class SurfacePipWidget(SurfaceViewWidget):
                 pixel_height,
             )
             self._keep_in_bounds()
+            self._restored_geometry = self.geometry()
         finally:
             self._restoring_geometry = False
 
     def _save_geometry(self) -> None:
         scene = self._scene_rect()
         if self._restoring_geometry or scene.isEmpty():
+            return
+        # Showing a restored widget can emit deferred move/resize events.
+        if self.geometry() == self._restored_geometry:
             return
         self.surface.pip_geometry = (
             (self.x() - scene.x()) / scene.width(),

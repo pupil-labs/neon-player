@@ -431,12 +431,20 @@ def test_pip_transparency_is_bounded(value: int, expected: int) -> None:
 def test_pip_geometry_restores_after_reopening_and_mode_switches(
     surface_preview: tuple[SurfaceTrackingPlugin, TrackedSurface, PreviewMainWindow],
 ) -> None:
-    plugin, surface, _ = surface_preview
+    plugin, surface, window = surface_preview
     surface.display_mode = SurfaceDisplayMode.PIP
     surface.pip_widget.resize(240, 180)
     surface.pip_widget.move(96, 144)
     saved = surface.pip_geometry
-    assert saved == pytest.approx((0.1, 0.2, 0.25, 0.25))
+    scene_size = window.video_widget.size()
+    assert saved == pytest.approx(
+        (
+            96 / scene_size.width(),
+            144 / scene_size.height(),
+            240 / scene_size.width(),
+            180 / scene_size.height(),
+        )
+    )
     surface.display_mode = SurfaceDisplayMode.OFF
     surface.display_mode = SurfaceDisplayMode.PIP
     assert surface.pip_geometry == pytest.approx(saved)
@@ -470,15 +478,38 @@ def test_pip_geometry_scales_with_viewport_without_overwriting_saved_layout(
     assert surface.pip_geometry == pytest.approx((0.1, 0.2, 0.25, 0.25))
 
 
+@pytest.mark.parametrize("size", [(641, 481), (960, 656)])
+def test_showing_pip_does_not_save_rounded_geometry(
+    surface_preview: tuple[SurfaceTrackingPlugin, TrackedSurface, PreviewMainWindow],
+    qtbot: QtBot,
+    size: tuple[int, int],
+) -> None:
+    _, surface, window = surface_preview
+    window.resize(*size)
+    saved = (0.1, 0.2, 0.25, 0.25)
+    surface.pip_geometry = saved
+    for _ in range(2):
+        surface.display_mode = SurfaceDisplayMode.PIP
+        qtbot.wait(10)
+        assert surface.pip_geometry == saved
+        surface.display_mode = SurfaceDisplayMode.OFF
+
+
 def test_saved_geometry_changes_update_open_pip(
     surface_preview: tuple[SurfaceTrackingPlugin, TrackedSurface, PreviewMainWindow],
 ) -> None:
-    _, surface, _ = surface_preview
+    _, surface, window = surface_preview
     surface.display_mode = SurfaceDisplayMode.PIP
     view = surface.pip_widget
     surface.pip_geometry = (0.1, 0.2, 0.25, 0.25)
     assert surface.pip_widget is view
-    assert view.geometry().getRect() == (96, 144, 240, 180)
+    scene_size = window.video_widget.size()
+    assert view.geometry().getRect() == (
+        round(0.1 * scene_size.width()),
+        round(0.2 * scene_size.height()),
+        round(0.25 * scene_size.width()),
+        round(0.25 * scene_size.height()),
+    )
 
 
 @pytest.mark.usefixtures("qapp")
