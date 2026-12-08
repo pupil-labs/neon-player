@@ -39,7 +39,15 @@ class VideoExporter(neon_player.Plugin):
         return self.bg_export(destination)
 
     def render_for_export(self, painter: QPainter, time_in_recording: int) -> None:
+        # SurfaceTrackingPlugin already imports VideoExporter.
+        from pupil_labs.neon_player.plugins.surface_tracking import (  # noqa: PLC0415
+            SurfaceTrackingPlugin,
+        )
+
         self.app.render_to(painter, time_in_recording)
+        surfaces = self.get_instance_by_name("SurfaceTrackingPlugin")
+        if isinstance(surfaces, SurfaceTrackingPlugin):
+            surfaces.render_pips_for_export(painter, time_in_recording)
 
     def bg_export(
         self, destination: Path = Path()
@@ -77,7 +85,7 @@ class VideoExporter(neon_player.Plugin):
         frame = QImage(frame_size, QImage.Format.Format_RGB32)
         painter = QPainter(frame)
 
-        self.app.render_to(painter)
+        self.render_for_export(painter, self.app.current_ts)
         painter.end()
         frame.save(str(file_path_str))
 
@@ -97,7 +105,7 @@ class VideoExporter(neon_player.Plugin):
         frame = QImage(frame_size, QImage.Format.Format_RGB32)
         painter = QPainter(frame)
 
-        self.app.render_to(painter)
+        self.render_for_export(painter, self.app.current_ts)
         painter.end()
 
         clipboard = neon_player.instance().clipboard()
