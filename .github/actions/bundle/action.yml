@@ -1,3 +1,41 @@
+inputs:
+  sign:
+    description: "Sign the macOS and Windows builds; fails when signing is not configured"
+    default: "false"
+  macos-certificate-p12-base64:
+    description: "Base64-encoded Developer ID Application certificate (.p12)"
+    default: ""
+  macos-certificate-password:
+    description: "Password of the .p12 certificate"
+    default: ""
+  macos-sign-identity:
+    description: 'Signing identity, e.g. "Developer ID Application: Pupil Labs GmbH (TEAMID)"'
+    default: ""
+  apple-api-key-p8-base64:
+    description: "Base64-encoded App Store Connect API key (.p8) for notarization"
+    default: ""
+  apple-api-key-id:
+    description: "App Store Connect API key ID"
+    default: ""
+  apple-api-issuer-id:
+    description: "App Store Connect API issuer ID"
+    default: ""
+  azure-client-id:
+    description: "Client ID of the Entra app with the Artifact Signing signer role"
+    default: ""
+  azure-tenant-id:
+    description: "Entra tenant ID"
+    default: ""
+  artifact-signing-endpoint:
+    description: "Artifact Signing account endpoint"
+    default: ""
+  artifact-signing-account:
+    description: "Artifact Signing account name"
+    default: ""
+  artifact-signing-profile:
+    description: "Artifact Signing certificate profile name"
+    default: ""
+
 runs:
   using: "composite"
   steps:
@@ -14,9 +52,60 @@ runs:
       if: runner.os == 'Windows'
       run: choco install innosetup -y
       shell: bash
+
+    - name: Set up macOS signing keychain
+      if: runner.os == 'macOS' && inputs.sign == 'true' && inputs.macos-sign-identity != ''
+      shell: bash
+      env:
+        CERTIFICATE_P12_BASE64: ${{ inputs.macos-certificate-p12-base64 }}
+        CERTIFICATE_PASSWORD: ${{ inputs.macos-certificate-password }}
+        API_KEY_P8_BASE64: ${{ inputs.apple-api-key-p8-base64 }}
+      run: |
+        KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+        KEYCHAIN_PASSWORD=$(uuidgen)
+        security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+        security set-keychain-settings -lut 21600 "$KEYCHAIN"
+        security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+        echo "$CERTIFICATE_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+        security import "$RUNNER_TEMP/certificate.p12" -k "$KEYCHAIN" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+        rm "$RUNNER_TEMP/certificate.p12"
+        security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+        security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+        if [ -n "$API_KEY_P8_BASE64" ]; then
+          echo "$API_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/notary-api-key.p8"
+          echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/notary-api-key.p8" >> "$GITHUB_ENV"
+        fi
+
+    # Required by the Artifact Signing client used by deployment/_sign/windows/sign-files.sh.
+    - name: Set up .NET for Artifact Signing
+      if: runner.os == 'Windows' && inputs.sign == 'true' && inputs.artifact-signing-endpoint != ''
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: "10.0.x"
+
     - name: Build
       run: ./build.sh
       shell: bash
+      # build.sh signs only when these variables are set, so they stay empty
+      # unless signing was requested.
+      env:
+        REQUIRE_SIGNING: ${{ inputs.sign == 'true' && '1' || '0' }}
+        MACOS_SIGN_IDENTITY: ${{ inputs.sign == 'true' && inputs.macos-sign-identity || '' }}
+        APPLE_API_KEY_ID: ${{ inputs.apple-api-key-id }}
+        APPLE_API_ISSUER_ID: ${{ inputs.apple-api-issuer-id }}
+        AZURE_CLIENT_ID: ${{ inputs.azure-client-id }}
+        AZURE_TENANT_ID: ${{ inputs.azure-tenant-id }}
+        ARTIFACT_SIGNING_ENDPOINT: ${{ inputs.sign == 'true' && inputs.artifact-signing-endpoint || '' }}
+        ARTIFACT_SIGNING_ACCOUNT: ${{ inputs.sign == 'true' && inputs.artifact-signing-account || '' }}
+        ARTIFACT_SIGNING_PROFILE: ${{ inputs.sign == 'true' && inputs.artifact-signing-profile || '' }}
+
+    - name: Remove macOS signing keychain
+      if: always() && runner.os == 'macOS' && inputs.sign == 'true' && inputs.macos-sign-identity != ''
+      shell: bash
+      run: |
+        security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+        rm -f "$RUNNER_TEMP/notary-api-key.p8"
+
     - name: Upload build as artifact
       uses: actions/upload-artifact@v7
       with:

@@ -31,6 +31,11 @@ on:
         required: true
         type: boolean
         default: true
+      sign:
+        description: "Sign the macOS and Windows builds (needs approval, uses signing quota)"
+        required: true
+        type: boolean
+        default: false
 
 jobs:
   bundle:
@@ -43,6 +48,12 @@ jobs:
           - macOS-15
           - ubuntu-22.04
     runs-on: ${{ matrix.platform }}
+    # Signing credentials live in this environment; it requires reviewer approval.
+    # Unsigned runs skip it, so they need no approval. See deployment/_sign/README.md.
+    environment: ${{ (github.event_name == 'push' || inputs.sign) && 'release' || '' }}
+    permissions:
+      contents: read
+      id-token: write # exchanged for Azure access when signing on Windows
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,6 +63,20 @@ jobs:
           || (runner.os == 'Windows' && github.event.inputs.Windows == 'true')
           || (runner.os == 'macOS'   && github.event.inputs.macOS   == 'true')
           || (runner.os == 'Linux'   && github.event.inputs.Linux   == 'true') }}
+        with:
+          # Tag builds are always signed; manual builds only when "sign" is checked.
+          sign: ${{ github.event_name == 'push' || inputs.sign }}
+          macos-certificate-p12-base64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          macos-certificate-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          macos-sign-identity: ${{ vars.MACOS_SIGN_IDENTITY }}
+          apple-api-key-p8-base64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          apple-api-key-id: ${{ vars.APPLE_API_KEY_ID }}
+          apple-api-issuer-id: ${{ vars.APPLE_API_ISSUER_ID }}
+          azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
+          azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          artifact-signing-endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          artifact-signing-account: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          artifact-signing-profile: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
 
   draft_release:
     name: draft-release
