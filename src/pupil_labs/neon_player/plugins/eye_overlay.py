@@ -6,7 +6,7 @@ from PySide6.QtGui import QColor, QMouseEvent, QPainter
 from qt_property_widgets.utilities import property_params
 
 from pupil_labs import neon_player
-from pupil_labs.neon_player.utilities import qimage_from_frame
+from pupil_labs.neon_player.utilities import match_time_indices, qimage_from_frame
 
 
 class ModifyDirection(Flag):
@@ -196,7 +196,11 @@ class EyeOverlayPlugin(neon_player.Plugin):
         if recording is None:
             return
 
-        eye_frame = recording.eye.sample([time_in_recording])[0]
+        eye_idx = match_time_indices([time_in_recording], recording.eye.time)[0]
+        if eye_idx < 0:
+            return
+
+        eye_frame = recording.eye[eye_idx]
         if abs(time_in_recording - eye_frame.time) / 1e9 > 1 / 30:
             return
 

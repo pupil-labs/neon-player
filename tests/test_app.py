@@ -1,9 +1,11 @@
 import json
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from pupil_labs.neon_recording import NeonRecording
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 from qt_property_widgets.utilities import create_action_object
@@ -14,6 +16,7 @@ from pupil_labs.neon_player import app as app_module
 from pupil_labs.neon_player.app import NeonPlayerApp
 from pupil_labs.neon_player.job_manager import JobManager
 from pupil_labs.neon_player.settings import GeneralSettings, RecordingSettings
+from tests.mocks import mock_scene_timeseries
 
 
 @pytest.mark.parametrize("plugin_name", [None, "example.py"])
@@ -144,6 +147,21 @@ def test_no_recording_controls(
         qapp.set_export_window((123, 456))
     with pytest.raises(RuntimeError, match="Not starting background job"):
         JobManager().run_background_action("test", "Plugin.export")
+
+
+def test_get_scene_idx_for_time(
+    qapp: QApplication,
+    mock_neon_recording: Callable[..., NeonRecording],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording = mock_neon_recording(scene=mock_scene_timeseries([10, 20, 30]))
+    monkeypatch.setattr(qapp, "recording", recording)
+
+    assert qapp.get_scene_idx_for_time(5) == -1
+    assert qapp.get_scene_idx_for_time(25) == 1
+    assert qapp.get_scene_idx_for_time(26, "forward") == 2
+    assert qapp.get_scene_idx_for_time(26, "nearest") == 2
+    assert qapp.get_scene_idx_for_time(26, "nearest", tolerance=3) == -1
 
 
 def test_unload_clears_recording_settings(

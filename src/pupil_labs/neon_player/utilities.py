@@ -129,6 +129,62 @@ def find_ranged_index(
     return np.where(left_ids == right_ids, left_ids, -1)
 
 
+def match_time_indices(
+    target_ts: npt.ArrayLike,
+    source_ts: npt.ArrayLike,
+    method: T.Literal["nearest", "backward", "forward"] = "nearest",
+    tolerance: int | None = None,
+) -> npt.NDArray[np.intp]:
+    """Match target timestamps to indices of sorted source timestamps.
+
+    Results agree with ``pupil_labs.neon_recording.sample.match_ts``, but use
+    binary search instead of a pandas merge. That keeps the per-frame lookups
+    cheap during playback. As with pandas, ``nearest`` resolves ties backward,
+    ``backward`` picks the last of duplicate source timestamps, and ``forward``
+    picks the first.
+
+    Args:
+        target_ts: Timestamps to match, in any order.
+        source_ts: Timestamps sorted in ascending order.
+        method: Use the closest, latest earlier-or-equal, or earliest
+            later-or-equal source timestamp.
+        tolerance: Maximum allowed absolute difference, or ``None`` for no limit.
+
+    Returns:
+        Source indices, with ``-1`` where no timestamp matches.
+    """
+    targets = np.asarray(target_ts)
+    sources = np.asarray(source_ts)
+    count = len(sources)
+    if count == 0:
+        return np.full(targets.shape, -1, dtype=np.intp)
+
+    if method == "forward":
+        indices = np.searchsorted(sources, targets, side="left")
+    elif method == "backward":
+        indices = np.searchsorted(sources, targets, side="right") - 1
+    else:
+        backward = np.searchsorted(sources, targets, side="right") - 1
+        forward = np.searchsorted(sources, targets, side="left")
+        safe_backward = np.maximum(backward, 0)
+        safe_forward = np.minimum(forward, count - 1)
+        forward_is_closer = np.abs(sources[safe_forward] - targets) < np.abs(
+            targets - sources[safe_backward]
+        )
+        indices = np.where(
+            (backward < 0) | ((forward < count) & forward_is_closer),
+            safe_forward,
+            safe_backward,
+        )
+
+    valid = (indices >= 0) & (indices < count)
+    if tolerance is not None:
+        safe_indices = np.clip(indices, 0, count - 1)
+        valid &= np.abs(sources[safe_indices] - targets) <= tolerance
+
+    return np.where(valid, indices, -1).astype(np.intp)
+
+
 def get_scene_intrinsics(
     recording: NeonRecording,
 ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:

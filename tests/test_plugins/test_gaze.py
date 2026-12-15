@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -165,6 +166,69 @@ def test_apply_offset_empty_points(
     points = np.empty((0, 2), dtype=np.float32)
     result = apply_offset(recording, points, (0.1, 0.2))
     assert result.shape == (0, 2)
+
+
+@pytest.mark.parametrize(
+    "gaze_times",
+    [
+        pytest.param([0, 1, 2, 3, 4, 5, 6, 7], id="sorted"),
+        pytest.param([4, 5, 6, 7, 0, 1, 2, 3], id="unsorted-multi-part"),
+    ],
+)
+def test_get_gazes_for_scene_selects_samples_until_next_frame(
+    qapp: "MockNeonPlayerApp",
+    mock_neon_recording: Callable[..., NeonRecording],
+    monkeypatch: pytest.MonkeyPatch,
+    gaze_times: list[int],
+) -> None:
+    gaze = mock_gaze_timeseries(gaze_times, point_x=gaze_times, point_y=gaze_times)
+    recording = mock_neon_recording(gaze=gaze, scene=mock_scene_timeseries([1, 4, 6]))
+    monkeypatch.setattr(qapp, "recording", recording)
+    plugin = GazeDataPlugin()
+    plugin.on_recording_loaded(recording)
+
+    assert plugin.get_gazes_for_scene(0).time.tolist() == [1, 2, 3]
+    assert plugin.get_gazes_for_scene(1).time.tolist() == [4, 5]
+    assert plugin.get_gazes_for_scene(2).time.tolist() == [6, 7]
+
+
+@pytest.mark.parametrize(
+    ("worn_times", "expected_point_count"),
+    [
+        pytest.param([0, 2, 4], 0, id="sorted-not-worn"),
+        pytest.param([4, 0, 2], 1, id="unsorted-assumes-worn"),
+    ],
+)
+def test_render_filters_gazes_by_worn_state(
+    qapp: "MockNeonPlayerApp",
+    mock_neon_recording: Callable[..., NeonRecording],
+    monkeypatch: pytest.MonkeyPatch,
+    worn_times: list[int],
+    expected_point_count: int,
+) -> None:
+    times = [0, 1, 2]
+    gaze = mock_gaze_timeseries(times, point_x=times, point_y=times)
+    worn = mock_worn_timeseries(np.array(worn_times), worn=np.zeros(3))
+    recording = mock_neon_recording(
+        gaze=gaze, worn=worn, scene=mock_scene_timeseries([0])
+    )
+    monkeypatch.setattr(qapp, "recording", recording)
+    plugin = GazeDataPlugin()
+    monkeypatch.setattr(plugin, "get_timeline", Mock())
+    plugin.on_recording_loaded(recording)
+    viz_render = Mock()
+    monkeypatch.setattr(plugin.visualizations[0], "render", viz_render)
+
+    image = QImage(10, 10, QImage.Format.Format_RGB32)
+    painter = QPainter(image)
+    try:
+        plugin.render(painter, 1)
+    finally:
+        painter.end()
+
+    # The default visualization averages the gaze samples and hides them
+    # while the headset is not worn
+    assert len(viz_render.call_args.args[1]) == expected_point_count
 
 
 def test_circle_viz_keeps_fractional_pen_width() -> None:
