@@ -31,6 +31,7 @@
             - load_cached_json
             - save_cached_json
             - add_dynamic_action
+            - get_shortcuts
             - register_action
             - unregister_action
             - register_timeline_action

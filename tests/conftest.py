@@ -76,6 +76,7 @@ class MockNeonPlayerApp(NeonPlayerApp):
         self.args = type("Args", (), {"job": ["test"]})()
         self.recording_settings = None
         self.plugins_by_class = {}
+        self.plugins = []
         self.recording = None
         self.recording_history = RecordingHistory()
         self.job_manager = JobManager()

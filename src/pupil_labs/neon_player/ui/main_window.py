@@ -20,6 +20,7 @@ from PySide6.QtGui import (
     QDropEvent,
     QIcon,
     QKeyEvent,
+    QKeySequence,
     QMouseEvent,
     QPalette,
     QPixmap,
@@ -27,6 +28,7 @@ from PySide6.QtGui import (
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QDialog,
     QDockWidget,
     QFileDialog,
@@ -54,10 +56,12 @@ from qt_property_widgets.widgets import PropertyForm
 
 from pupil_labs import neon_player
 from pupil_labs.neon_player import Plugin, asset_path
+from pupil_labs.neon_player.managers.shortcuts import ShortcutManager
 from pupil_labs.neon_player.ui import QtShortcutType
 from pupil_labs.neon_player.ui.console import LOG_COLORS, ConsoleWindow
 from pupil_labs.neon_player.ui.release_notes import ReleaseNotesDialog
 from pupil_labs.neon_player.ui.settings_panel import SettingsPanel
+from pupil_labs.neon_player.ui.shortcuts import ShortcutsDialog
 from pupil_labs.neon_player.ui.splash import SplashWidget
 from pupil_labs.neon_player.ui.timeline_dock import TimeLineDock
 from pupil_labs.neon_player.ui.update_notification import UpdatePill
@@ -528,10 +532,21 @@ class MainWindow(QMainWindow):
             self.timeline, "", Qt.DockWidgetArea.BottomDockWidgetArea
         )
 
+        self.shortcut_manager = ShortcutManager(self.menuBar())
+        self.shortcuts_key = QShortcut(self)
+        self.shortcuts_key.setKeys([QKeySequence("?"), QKeySequence("Shift+?")])
+        self.shortcuts_key.setAutoRepeat(False)
+        self.shortcuts_key.activated.connect(self.show_shortcuts)
+        app.focusChanged.connect(self.update_shortcuts_key)
+
         self.register_action(
             "&Help/&Online documentation", on_triggered=self.on_documentation_action
         )
         self.register_action("&Help/&About", on_triggered=self.on_about_action)
+        self.register_action(
+            "&Help/&Keyboard shortcuts", on_triggered=self.show_shortcuts
+        )
+        self.update_shortcuts_key()
         self.register_action(
             "&Help/&Show release notes", None, self.on_release_notes_action
         )
@@ -545,11 +560,13 @@ class MainWindow(QMainWindow):
         self.register_action("&File/&Quit", "Ctrl+q", self.on_quit_action)
 
         self.register_action("&Tools/&Console", "Ctrl+Alt+c", self.console_window.show)
-        self.register_action("&Tools/&Reset docks", None, self.reset_docks)
-        self.register_action(
+        reset_docks_action = self.register_action(
+            "&Tools/&Reset docks", None, self.reset_docks
+        )
+        browse_recording_action = self.register_action(
             "&Tools/&Browse recording folder", None, self.on_show_recording_folder
         )
-        self.register_action(
+        browse_cache_action = self.register_action(
             "&Tools/Browse recording &settings and cache folder",
             None,
             self.on_show_recording_cache,
@@ -591,7 +608,16 @@ class MainWindow(QMainWindow):
             ),
         ]
 
-        self.register_action("&Timeline/&Reset view", None, self.timeline.reset_view)
+        reset_view_action = self.register_action(
+            "&Timeline/&Reset view", None, self.timeline.reset_view
+        )
+        self.recording_actions = [
+            *self.playback_actions,
+            reset_docks_action,
+            reset_view_action,
+            browse_recording_action,
+            browse_cache_action,
+        ]
 
         self.setCorner(
             Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea
@@ -600,6 +626,20 @@ class MainWindow(QMainWindow):
 
         self.on_recording_closed()
         self.status_label.clicked.connect(self.console_window.show)
+
+    def update_shortcuts_key(self) -> None:
+        focus = neon_player.instance().focusWidget()
+        self.shortcuts_key.setEnabled(
+            focus is None
+            or isinstance(focus, QAbstractItemView)
+            or not focus.testAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled)
+        )
+
+    def show_shortcuts(self) -> None:
+        shortcuts = self.shortcut_manager.collect_shortcuts(
+            neon_player.instance().plugins
+        )
+        ShortcutsDialog(shortcuts, self).open()
 
     def reset_docks(self) -> None:
         docks_and_areas = {
@@ -621,19 +661,21 @@ class MainWindow(QMainWindow):
         app.settings.last_displayed_update_version = self.update_pill.version_tag
 
     def on_recording_opened(self) -> None:
+        for action in self.recording_actions:
+            action.setEnabled(True)
         self.recent_widget.search_input.clear()
         self.greeting_switcher.setCurrentIndex(1)
         self.timeline_dock.show()
         self.settings_dock.show()
-        self.menuBar().show()
         self.statusBar().show()
         QTimer.singleShot(1, self.timeline.reset_view)
 
     def on_recording_closed(self) -> None:
+        for action in self.recording_actions:
+            action.setEnabled(False)
         self.greeting_switcher.setCurrentIndex(0)
         self.timeline_dock.hide()
         self.settings_dock.hide()
-        self.menuBar().hide()
         if not self.update_pill.isVisible():
             self.statusBar().hide()
 
@@ -825,7 +867,7 @@ class MainWindow(QMainWindow):
     def register_action(
         self,
         action_path: str,
-        shortcut: QtShortcutType = None,
+        shortcut: QtShortcutType | None = None,
         on_triggered: typing.Callable[[], object] | None = None,
     ) -> QAction:
         menu_path, action_name = action_path.rsplit("/", 1)
