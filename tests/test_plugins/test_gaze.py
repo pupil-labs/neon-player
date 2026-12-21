@@ -1,12 +1,15 @@
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
 from pupil_labs.neon_recording import NeonRecording
-from PySide6.QtGui import QImage, QPainter
+from PySide6.QtGui import QColor, QImage, QPainter
 
+from pupil_labs.neon_player.plugins.blinks import BlinksPlugin
 from pupil_labs.neon_player.plugins.gaze import (
+    BLINK_GAZE_COLOR,
     Aggregation,
     CircleViz,
     CrosshairViz,
@@ -199,3 +202,126 @@ def test_aggregation_points(
 ) -> None:
     result = aggregation.apply(np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32))
     np.testing.assert_array_equal(result, expected)
+
+
+class _MockBlinks:
+    def __init__(self, start_time: list[int], stop_time: list[int]) -> None:
+        self.start_time = np.array(start_time, dtype=np.int64)
+        self.stop_time = np.array(stop_time, dtype=np.int64)
+
+    def __len__(self) -> int:
+        return len(self.start_time)
+
+
+class _MockScene:
+    width = 1600
+    height = 1200
+
+    def __init__(self, times: list[int]) -> None:
+        self.time = np.array(times, dtype=np.int64)
+
+    def __len__(self) -> int:
+        return len(self.time)
+
+    def __getitem__(self, idx: int) -> SimpleNamespace:
+        return SimpleNamespace(time=int(self.time[idx]))
+
+
+def _render_gaze_image(
+    plugin: GazeDataPlugin, timestamp: int, size: tuple[int, int] = (120, 120)
+) -> QImage:
+    image = QImage(size[0], size[1], QImage.Format.Format_ARGB32)
+    image.fill(0)
+    painter = QPainter(image)
+    try:
+        plugin.render(painter, timestamp)
+    finally:
+        painter.end()
+    return image
+
+
+@pytest.mark.parametrize("viz_class", [CircleViz, CrosshairViz])
+def test_gaze_viz_uses_blink_color_only_when_blinks_plugin_enabled(
+    viz_class: type[CircleViz] | type[CrosshairViz],
+    qapp: "MockNeonPlayerApp",
+    mock_neon_recording: Callable[..., NeonRecording],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording = mock_neon_recording(
+        gaze=mock_gaze_timeseries(
+            [10, 110, 210],
+            [50.0, 50.0, 50.0],
+            [50.0, 50.0, 50.0],
+        ),
+        blinks=_MockBlinks([100], [180]),
+    )
+    monkeypatch.setattr(
+        type(recording), "scene", property(lambda _self: _MockScene([0, 100, 200]))
+    )
+    monkeypatch.setattr(qapp, "recording", recording)
+
+    viz = viz_class()
+    original_color = QColor(255, 0, 0, 255)
+    viz.color = original_color
+    if isinstance(viz, CircleViz):
+        viz.radius = 20
+        viz.stroke_width = 10
+        sample_point = (70, 50)
+    else:
+        viz.size = 20
+        viz.gap_size = 5
+        viz.stroke_width = 6
+        sample_point = (50, 50)
+
+    plugin = GazeDataPlugin()
+    plugin.visualizations = [viz]
+
+    # Disabled BlinksPlugin -> normal color even during blink interval.
+    qapp.plugins_by_class.pop("BlinksPlugin", None)
+    disabled_img = _render_gaze_image(plugin, 100)
+    assert disabled_img.pixelColor(*sample_point) == original_color
+
+    # Enabled BlinksPlugin -> #B3B2B8 during blink, normal color outside blink.
+    monkeypatch.setitem(qapp.plugins_by_class, "BlinksPlugin", BlinksPlugin())
+    blink_img = _render_gaze_image(plugin, 100)
+    assert blink_img.pixelColor(*sample_point) == QColor(BLINK_GAZE_COLOR)
+    assert viz.color == original_color
+
+    non_blink_img = _render_gaze_image(plugin, 0)
+    assert non_blink_img.pixelColor(*sample_point) == original_color
+
+
+def test_gaze_raw_aggregation_splits_blinking_and_non_blinking_samples(
+    qapp: "MockNeonPlayerApp",
+    mock_neon_recording: Callable[..., NeonRecording],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording = mock_neon_recording(
+        gaze=mock_gaze_timeseries([10, 60], [30.0, 90.0], [50.0, 50.0]),
+        blinks=_MockBlinks([50], [90]),
+    )
+    monkeypatch.setattr(
+        type(recording), "scene", property(lambda _self: _MockScene([0, 100]))
+    )
+    monkeypatch.setattr(qapp, "recording", recording)
+    monkeypatch.setitem(qapp.plugins_by_class, "BlinksPlugin", BlinksPlugin())
+
+    viz = CircleViz()
+    viz.aggregation = Aggregation.Raw
+    viz.color = QColor(255, 0, 0, 200)
+    viz.radius = 10
+    viz.stroke_width = 20
+    plugin = GazeDataPlugin()
+    plugin.visualizations = [viz]
+
+    image = _render_gaze_image(plugin, 0, size=(140, 100))
+    non_blink_px = image.pixelColor(30, 50)
+    blink_px = image.pixelColor(90, 50)
+    assert non_blink_px.red() == 255
+    assert non_blink_px.green() == 0
+    expected_blink = QColor(BLINK_GAZE_COLOR)
+    assert abs(blink_px.red() - expected_blink.red()) <= 1
+    assert abs(blink_px.green() - expected_blink.green()) <= 1
+    assert abs(blink_px.blue() - expected_blink.blue()) <= 1
+    assert blink_px.alpha() == 200
+    assert viz.color == QColor(255, 0, 0, 200)

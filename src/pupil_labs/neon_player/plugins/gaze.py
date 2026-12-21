@@ -31,6 +31,8 @@ from pupil_labs.neon_player.utilities import (
 
 logger = logging.getLogger(__name__)
 
+BLINK_GAZE_COLOR = "#B3B2B8"
+
 
 class Aggregation(enum.Enum):
     Raw = "Raw"
@@ -145,11 +147,14 @@ class GazeDataPlugin(neon_player.Plugin):
 
             worns = np.array([255])
 
+        blink_flags = _get_blink_flags(recording, samples.time)
+
         aggregations: dict[Aggregation, npt.NDArray[np.float32 | np.float64]] = {}
         offset_aggregations: dict[
             Aggregation, npt.NDArray[np.float32 | np.float64]
         ] = {}
         worn_aggregations: dict[Aggregation, npt.NDArray[np.float64 | np.int64]] = {}
+        blink_aggregations: dict[Aggregation, npt.NDArray[np.bool_]] = {}
         for viz in self._visualizations:
             if viz._aggregation not in aggregations:
                 aggregations[viz._aggregation] = viz._aggregation.apply(gazes)
@@ -157,6 +162,10 @@ class GazeDataPlugin(neon_player.Plugin):
                     offset_gazes
                 )
                 worn_aggregations[viz._aggregation] = viz._aggregation.apply(worns)
+                if blink_flags is not None:
+                    blink_aggregations[viz._aggregation] = (
+                        viz._aggregation.apply(blink_flags) >= 0.5
+                    )
 
             aggregation_dict = offset_aggregations if viz.use_offset else aggregations
             if len(aggregation_dict[viz._aggregation]) == 0:
@@ -173,9 +182,16 @@ class GazeDataPlugin(neon_player.Plugin):
                 mask = worn_aggregations[viz._aggregation] < 128
                 renderable_mask = renderable_mask | mask
 
-            viz.render(
+            blinking = (
+                blink_aggregations[viz._aggregation][renderable_mask]
+                if viz._aggregation in blink_aggregations
+                else None
+            )
+            _render_gaze_viz(
+                viz,
                 painter,
                 aggregation_dict[viz._aggregation][renderable_mask],
+                blinking,
             )
 
     def get_gazes_for_scene(self, scene_idx: int = -1) -> GazeArray:
@@ -512,6 +528,52 @@ class CrosshairViz(GazeVisualization):
     @draw_dot.setter
     def draw_dot(self, value: bool) -> None:
         self._draw_dot = value
+
+
+def _get_blink_flags(
+    recording: NeonRecording, timestamps: npt.NDArray[np.int64]
+) -> npt.NDArray[np.float64] | None:
+    if (
+        len(timestamps) == 0
+        or neon_player.Plugin.get_instance_by_name("BlinksPlugin") is None
+    ):
+        return None
+    try:
+        blinks = recording.blinks
+        if len(blinks) == 0:
+            return None
+        return (
+            find_ranged_index(timestamps, blinks.start_time, blinks.stop_time) >= 0
+        ).astype(np.float64)
+    except Exception:
+        logger.debug("Failed to match blinks for gaze rendering", exc_info=True)
+        return None
+
+
+def _render_gaze_viz(
+    viz: GazeVisualization,
+    painter: QPainter,
+    points: npt.NDArray[np.float32 | np.float64],
+    blinking: npt.NDArray[np.bool_] | None = None,
+) -> None:
+    if blinking is None or not np.any(blinking):
+        viz.render(painter, points)
+        return
+
+    if np.any(~blinking):
+        viz.render(painter, points[~blinking])
+
+    color = getattr(viz, "color", None)
+    if isinstance(color, QColor):
+        blink_color = QColor(BLINK_GAZE_COLOR)
+        blink_color.setAlpha(color.alpha())
+        viz.color = blink_color  # type: ignore[attr-defined]
+        try:
+            viz.render(painter, points[blinking])
+        finally:
+            viz.color = color  # type: ignore[attr-defined]
+    else:
+        viz.render(painter, points[blinking])
 
 
 def apply_offset(
