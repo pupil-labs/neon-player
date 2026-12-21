@@ -3,10 +3,14 @@ from datetime import UTC, datetime
 from pupil_labs.neon_recording import NeonRecording
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMenu,
     QScrollArea,
+    QSizePolicy,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -78,24 +82,98 @@ class PluginManagerWidget(QWidget):
 
         self.dialog = None
 
-    def show_dialog(self) -> None:
+    MAX_LIST_HEIGHT = 360
+
+    def _create_plugin_menu(self) -> QMenu:
         app = neon_player.instance()
         settings = app.recording_settings
         assert settings is not None, "Recording settings are required to manage plugins"
         form = PropertyWidget.from_property("enabled_plugins", settings)
         assert form is not None, "Enabled plugins must have a property form"
         layout = form.layout()
-        assert layout is not None, "Plugin manager form must have a layout"
-        layout.setContentsMargins(10, 10, 10, 10)
+        assert isinstance(layout, QGridLayout), (
+            "Plugin manager form must have a grid layout"
+        )
+        layout.setContentsMargins(4, 4, 10, 4)
         layout.setSpacing(5)
+        form.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+
+        container = QWidget()
+        container_layout = QVBoxLayout(container)
+        container_layout.setContentsMargins(8, 8, 8, 8)
+        container_layout.setSpacing(6)
+
+        search_input = QLineEdit()
+        search_input.setObjectName("PluginFilterInput")
+        search_input.setPlaceholderText("Filter plugins...")
+        search_input.setClearButtonEnabled(True)
+        container_layout.addWidget(search_input)
+
+        empty_label = QLabel("No matching plugins")
+        empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_label.setVisible(False)
+
+        list_container = QWidget()
+        list_layout = QVBoxLayout(list_container)
+        list_layout.setContentsMargins(0, 0, 0, 0)
+        list_layout.setSpacing(0)
+        list_layout.addWidget(form)
+        list_layout.addWidget(empty_label)
+        list_layout.addStretch(1)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("PluginSelectorScrollArea")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setWidget(list_container)
+
+        max_height = self.MAX_LIST_HEIGHT
+        screen = self.screen()
+        if screen is not None:
+            max_height = min(max_height, int(screen.availableGeometry().height() * 0.6))
+        content_height = form.sizeHint().height() + 4
+        scroll.setFixedHeight(min(content_height, max_height))
+        scrollbar_width = scroll.verticalScrollBar().sizeHint().width()
+        scroll.setMinimumWidth(form.sizeHint().width() + scrollbar_width + 8)
+        container_layout.addWidget(scroll)
+
+        def apply_filter(text: str) -> None:
+            query = text.strip().lower()
+            visible_count = 0
+            for row in range(layout.rowCount()):
+                label_item = layout.itemAtPosition(row, 0)
+                toggle_item = layout.itemAtPosition(row, 1)
+                if label_item is None or toggle_item is None:
+                    continue
+                label_widget = label_item.widget()
+                toggle_widget = toggle_item.widget()
+                if isinstance(label_widget, QLabel) and toggle_widget is not None:
+                    matches = not query or query in label_widget.text().lower()
+                    label_widget.setVisible(matches)
+                    toggle_widget.setVisible(matches)
+                    if matches:
+                        visible_count += 1
+            empty_label.setVisible(visible_count == 0)
+            form.setVisible(visible_count > 0)
+            form.adjustSize()
+            list_container.adjustSize()
+
+        search_input.textChanged.connect(apply_filter)
+        form.value_changed.connect(lambda _v: apply_filter(search_input.text()))
 
         menu = QMenu(self.button)
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
 
         action = QWidgetAction(menu)
-        action.setDefaultWidget(form)
+        action.setDefaultWidget(container)
         menu.addAction(action)
+        menu.aboutToShow.connect(search_input.setFocus)
+        return menu
 
+    def show_dialog(self) -> None:
+        menu = self._create_plugin_menu()
         # Align the right sides of the menu (i.e., checkboxes) and button
         bottom_right_corner = self.button.mapToGlobal(self.button.rect().bottomRight())
         menu_width_offset = QPoint(menu.sizeHint().width() - 10, 0)
