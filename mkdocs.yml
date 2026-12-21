@@ -19,6 +19,7 @@ nav:
       - License: license.md
   - API reference:
       - Plugin: api/plugin.md
+      - Reusable overlays: api/overlays.md
       - Property parameters: api/properties.md
       - Action parameters: api/actions.md
       - Global settings: api/global_settings.md

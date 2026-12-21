@@ -188,5 +188,6 @@ class VideoRenderWidget(ScalingWidget):
         painter = QPainter(self)
         self.transform_painter(painter)
 
-        neon_player.instance().render_to(painter)
+        # PiP child hosts use the same compositor; avoid painting them twice.
+        neon_player.instance().render_to(painter, include_overlays=False)
         painter.end()

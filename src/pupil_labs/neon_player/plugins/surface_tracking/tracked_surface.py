@@ -1,6 +1,5 @@
 import contextlib
 import logging
-import math
 import typing as T
 from enum import Enum
 from pathlib import Path
@@ -14,7 +13,7 @@ from pupil_labs.camera import perspective_transform
 from pupil_labs.marker_mapper import utils
 from pupil_labs.marker_mapper.surface import Surface, normalized_corners
 from pupil_labs.neon_recording.timeseries.gaze import GazeArray
-from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QObject, QPointF, QRectF, QSize, QSizeF, Signal
 from PySide6.QtGui import QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QDockWidget, QFileDialog
 from qt_property_widgets.utilities import (
@@ -26,6 +25,7 @@ from qt_property_widgets.utilities import (
 from pupil_labs import neon_player
 from pupil_labs.neon_player import Plugin, action
 from pupil_labs.neon_player.job_manager import BackgroundJob
+from pupil_labs.neon_player.overlays import Overlay, OverlayFrame, OverlayMode
 from pupil_labs.neon_player.plugins.fixations import FixationsPlugin
 from pupil_labs.neon_player.plugins.gaze import (
     CircleViz,
@@ -34,9 +34,15 @@ from pupil_labs.neon_player.plugins.gaze import (
     apply_offset,
 )
 from pupil_labs.neon_player.plugins.surface_tracking import surface_tracking
+from pupil_labs.neon_player.ui.overlays import OverlayPipWidget, OverlayPresenter
 from pupil_labs.neon_player.utilities import qimage_from_frame
 
-from .ui import SurfaceHandle, SurfacePipWidget, SurfaceViewWidget, SurfaceViewWindow
+from .ui import (
+    SurfaceHandle,
+    SurfaceOverlayControls,
+    SurfaceViewWidget,
+    SurfaceViewWindow,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -47,11 +53,7 @@ if TYPE_CHECKING:
     )
 
 
-class SurfaceDisplayMode(Enum):
-    OFF = "Off"
-    WINDOW = "Separate window"
-    PIP = "Picture-in-Picture"
-    DOCKED = "Docked"
+SurfaceDisplayMode = OverlayMode
 
 
 class ColorMap(Enum):
@@ -193,12 +195,10 @@ class TrackedSurface(PersistentPropertiesMixin, QObject):
         self._uid = ""
         self._name = ""
         self._can_edit = False
-        self._display_mode = SurfaceDisplayMode.OFF
-        self._pip_transparency = 0
-        self._pip_geometry = (0.65, 0.65, 1 / 3, 1 / 3)
         self._preview_options = SurfaceViewDisplayOptions()
         self._preview_options._tracked_surface = self
         self._preview_options.changed.connect(self.changed.emit)
+        self._preview_options.changed.connect(self._invalidate_overlay)
         self._show_heatmap = False
         self._heatmap_smoothness = 0.35
         self._heatmap_alpha = 0.75
@@ -211,9 +211,11 @@ class TrackedSurface(PersistentPropertiesMixin, QObject):
 
         self._location: SurfaceLocation | None = None
 
-        self.preview_window: SurfaceViewWindow | None = None
-        self.preview_dock: QDockWidget | None = None
-        self.pip_widget: SurfacePipWidget | None = None
+        self._presenter: OverlayPresenter | None = None
+        self._overlay = Overlay()
+        self._overlay.set_source(self._overlay_frame)
+        self._overlay.changed.connect(self._overlay_changed)
+        self.surface_location_changed.connect(self._invalidate_overlay)
         self.handle_widgets: dict[tuple[int, int], SurfaceHandle] = {}
         self.corner_positions: dict[tuple[int, int], npt.NDArray[np.float64]] = {}
         self.jobs: list[BackgroundJob] = []
@@ -222,11 +224,16 @@ class TrackedSurface(PersistentPropertiesMixin, QObject):
         if app is None:
             return
 
+        app.position_changed.connect(self._invalidate_overlay)
         app.export_window_changed.connect(self.heatmap_invalidated.emit)
         self.locations_invalidated.connect(self.heatmap_invalidated.emit)
         gaze_plugin = Plugin.get_instance_by_name("GazeDataPlugin")
         if isinstance(gaze_plugin, GazeDataPlugin):
             gaze_plugin.offset_changed.connect(self.heatmap_invalidated.emit)
+            gaze_plugin.changed.connect(self._invalidate_overlay)
+        ext_plugin = Plugin.get_instance_by_name("ExternalCameraPlugin")
+        if ext_plugin is not None:
+            ext_plugin.changed.connect(self._invalidate_overlay)
 
     def add_bg_job(self, job: BackgroundJob) -> None:
         for j in self.jobs:
@@ -256,6 +263,15 @@ class TrackedSurface(PersistentPropertiesMixin, QObject):
         )
         state["edit"] = False
         return state
+
+    def __setstate__(self, state: dict[str, T.Any]) -> None:
+        if "overlay" in state:
+            state = {
+                key: value
+                for key, value in state.items()
+                if key not in ("display_mode", "pip_transparency", "pip_geometry")
+            }
+        super().__setstate__(state)
 
     @classmethod
     def from_dict(
@@ -377,9 +393,8 @@ class TrackedSurface(PersistentPropertiesMixin, QObject):
             timeline.remove_timeline_plot(f"Surface Gaze: {self._name}")
 
         self._name = name
-        for view in (self.preview_window, self.preview_dock):
-            if view is not None:
-                view.setWindowTitle(f"Surface: {name}")
+        if self._presenter is not None:
+            self._presenter.set_title(f"Surface: {name}")
 
         if self.has_tracker_plugin:
             tracker_plugin = self.tracker_plugin
@@ -532,72 +547,55 @@ class TrackedSurface(PersistentPropertiesMixin, QObject):
             return False
 
     @property
-    @property_params(label="Display")
+    @property_params(widget=None, dont_encode=True)
     def display_mode(self) -> SurfaceDisplayMode:
-        return self._display_mode
+        return self._overlay.mode
 
     @display_mode.setter
     def display_mode(self, value: SurfaceDisplayMode) -> None:
         value = SurfaceDisplayMode(value)
-        if self._display_mode == value:
+        if self._overlay.mode is value:
             return
-        self._display_mode = value
-        self.sync_preview()
-        self.changed.emit()
-
-    def _pip_controls_visible(self) -> bool:
-        return self.display_mode is SurfaceDisplayMode.PIP
+        self._overlay.mode = value
 
     @property
-    @property_params(
-        label="PiP transparency (%)",
-        min=0,
-        max=100,
-        step=5,
-        visibility_source="_pip_controls_visible",
-        visibility_changed_signal="changed",  # type: ignore[arg-type] # qt-property-widgets expects a signal name.
-    )
+    @property_params(widget=None, dont_encode=True)
     def pip_transparency(self) -> int:
-        return self._pip_transparency
+        return round((1 - self._overlay.opacity) * 100)
 
     @pip_transparency.setter
     def pip_transparency(self, value: int) -> None:
-        self._pip_transparency = max(0, min(100, int(value)))
-        self.changed.emit()
+        transparency = max(0, min(100, int(value)))
+        self._overlay.opacity = 1 - transparency / 100
 
     @property
-    @property_params(widget=None)
+    @property_params(widget=None, dont_encode=True)
     def pip_geometry(self) -> tuple[float, float, float, float]:
         """PiP x, y, width and height as fractions of the scene image."""
-        return self._pip_geometry
+        return self._overlay.geometry
 
     @pip_geometry.setter
     def pip_geometry(self, value: tuple[float, float, float, float]) -> None:
-        if len(value) != 4 or not all(math.isfinite(v) for v in value):
-            raise ValueError("PiP geometry must contain four finite values")
-        x, y, width, height = value
-        if width <= 0 or height <= 0:
-            raise ValueError("PiP width and height must be positive")
-        width, height = min(float(width), 1.0), min(float(height), 1.0)
-        self._pip_geometry = (
-            max(0.0, min(float(x), 1 - width)),
-            max(0.0, min(float(y), 1 - height)),
-            width,
-            height,
-        )
-        if self.pip_widget is not None and not self._setting_state:
-            self.pip_widget.restore_geometry()
-        self.changed.emit()
-
-    def _inline_preview_options(self) -> bool:
-        return self.display_mode in (SurfaceDisplayMode.PIP, SurfaceDisplayMode.DOCKED)
+        self._overlay.geometry = value
 
     @property
-    @property_params(
-        label="View settings",
-        visibility_source="_inline_preview_options",
-        visibility_changed_signal="changed",  # type: ignore[arg-type] # qt-property-widgets expects a signal name.
-    )
+    @property_params(widget=None, dont_encode=True)
+    def preview_window(self) -> SurfaceViewWindow | None:
+        window = self._presenter.window if self._presenter is not None else None
+        return window if isinstance(window, SurfaceViewWindow) else None
+
+    @property
+    @property_params(widget=None, dont_encode=True)
+    def preview_dock(self) -> QDockWidget | None:
+        return self._presenter.dock if self._presenter is not None else None
+
+    @property
+    @property_params(widget=None, dont_encode=True)
+    def pip_widget(self) -> OverlayPipWidget | None:
+        return self._presenter.pip if self._presenter is not None else None
+
+    @property
+    @property_params(widget=None)
     def preview_options(self) -> SurfaceViewDisplayOptions:
         return self._preview_options
 
@@ -606,65 +604,70 @@ class TrackedSurface(PersistentPropertiesMixin, QObject):
         if value is self._preview_options:
             return
         self._preview_options.changed.disconnect(self.changed.emit)
+        self._preview_options.changed.disconnect(self._invalidate_overlay)
         self._preview_options = value
         value._tracked_surface = self
         value.changed.connect(self.changed.emit)
+        value.changed.connect(self._invalidate_overlay)
+        self._invalidate_overlay()
+        self.changed.emit()
+
+    @property
+    @property_params(
+        widget=SurfaceOverlayControls,  # type: ignore[arg-type]
+        primary=True,
+    )
+    def overlay(self) -> Overlay:
+        return self._overlay
+
+    @overlay.setter
+    def overlay(self, value: Overlay) -> None:
+        if value is self._overlay:
+            return
+        self.close_preview()
+        self._overlay.changed.disconnect(self._overlay_changed)
+        self._overlay = value
+        self._overlay.set_source(self._overlay_frame)
+        self._overlay.changed.connect(self._overlay_changed)
+        self._overlay_changed()
+
+    def _invalidate_overlay(self, *_args: object) -> None:
+        self._overlay.invalidate()
+
+    def _overlay_changed(self) -> None:
+        if not self._setting_state:
+            self.sync_preview()
+        self.changed.emit()
 
     def close_preview(self) -> None:
-        views = (self.preview_window, self.preview_dock, self.pip_widget)
-        self.preview_window = None
-        self.preview_dock = None
-        self.pip_widget = None
-        for view in views:
-            if view is not None:
-                view.close()
-                view.deleteLater()
+        if self._presenter is not None:
+            self._presenter.dispose()
+            self._presenter = None
 
     def sync_preview(self) -> None:
-        self.close_preview()
         app = neon_player.instance(required=False)
         if (
             app is None
             or app.headless
-            or getattr(self, "_setting_state", False)
+            or self._setting_state
             or app.recording is None
             or not self.has_tracker_plugin
-            or self.display_mode is SurfaceDisplayMode.OFF
         ):
+            self.close_preview()
             return
-
-        if self.display_mode is SurfaceDisplayMode.WINDOW:
-            self.preview_window = SurfaceViewWindow(self)
-            self.preview_window.setWindowTitle(f"Surface: {self.name}")
-            self.preview_window.installEventFilter(self)
-            self.preview_window.resize(800, 400)
-            self.preview_window.show()
-        elif self.display_mode is SurfaceDisplayMode.DOCKED:
-            self.preview_dock = QDockWidget(f"Surface: {self.name}", app.main_window)
-            self.preview_dock.setObjectName(f"SurfacePreview-{self.uid}")
-            self.preview_dock.setWidget(SurfaceViewWidget(self))
-            self.preview_dock.installEventFilter(self)
-            app.main_window.addDockWidget(
-                Qt.DockWidgetArea.RightDockWidgetArea, self.preview_dock
+        if self._presenter is None:
+            self._presenter = OverlayPresenter(
+                self._overlay,
+                app.main_window,
+                app.main_window.video_widget,
+                lambda: app.current_ts,
+                title=f"Surface: {self.name}",
+                object_name=f"SurfacePreview-{self.uid}",
+                layer=self.tracker_plugin.render_layer,
+                view_factory=lambda: SurfaceViewWidget(self),
+                window_factory=lambda: SurfaceViewWindow(self),
             )
-            self.preview_dock.show()
-            app.main_window.resizeDocks(
-                [self.preview_dock], [320], Qt.Orientation.Horizontal
-            )
-            app.main_window.resizeDocks(
-                [self.preview_dock], [240], Qt.Orientation.Vertical
-            )
-        else:
-            self.pip_widget = SurfacePipWidget(self, app.main_window.video_widget)
-            self.pip_widget.show()
-            self.pip_widget.raise_()
-
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if event.type() == QEvent.Type.Close and (
-            watched is self.preview_window or watched is self.preview_dock
-        ):
-            self.display_mode = SurfaceDisplayMode.OFF
-        return super().eventFilter(watched, event)
+        self._presenter.sync()
 
     def map_points_by_time(
         self, points: npt.ArrayLike, timestamps: npt.ArrayLike
@@ -908,56 +911,45 @@ class TrackedSurface(PersistentPropertiesMixin, QObject):
         timestamp: int,
         location: "SurfaceLocation | None" = None,
     ) -> None:
-        """Compose a transparent PiP layer for either a widget or a scene export."""
-        width, height = self.preview_options.render_size
-        if (
-            width <= 0
-            or height <= 0
-            or self.pip_transparency == 100
-            or (location is None and self.location is None)
-        ):
-            return
-        device = painter.device()
-        assert device is not None, "PiP rendering requires an active painter"
-        ratio = device.devicePixelRatioF()
-        layer = QImage(
-            rect.size().toSize() * ratio, QImage.Format.Format_ARGB32_Premultiplied
-        )
-        if layer.isNull():
-            return
-        layer.setDevicePixelRatio(ratio)
-        layer.fill(Qt.GlobalColor.transparent)
-        layer_painter = QPainter(layer)
-        # Export timestamps can differ from the GUI playhead. Avoid emitting UI
-        # signals or leaving a temporary export location in the live preview.
-        previous_location = self._location
-        if location is not None:
-            self._location = location
-        try:
-            layer_painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            scale = min(rect.width() / width, rect.height() / height)
-            layer_painter.translate(
-                (rect.width() - width * scale) / 2,
-                (rect.height() - height * scale) / 2,
-            )
-            layer_painter.scale(scale, scale)
-            self.render(layer_painter, timestamp)
-        finally:
-            layer_painter.end()
-            self._location = previous_location
-        painter.save()
-        try:
-            painter.setOpacity(painter.opacity() * (1 - self.pip_transparency / 100))
-            painter.drawImage(rect, layer)
-        finally:
-            painter.restore()
+        """Compatibility entry point; all appearance/composition is shared."""
+        frame = self._overlay_frame(timestamp, location)
+        if frame is not None:
+            self.overlay.render(painter, rect, timestamp, frame=frame)
 
-    @action
-    @action_params(
-        compact=True,
-        icon=QIcon.fromTheme("window-new"),
-    )
+    def _overlay_frame(
+        self, timestamp: int, location: "SurfaceLocation | None" = None
+    ) -> OverlayFrame | None:
+        width, height = self.preview_options.render_size
+        tracker = self.tracker_plugin
+        if width <= 0 or height <= 0 or tracker.is_time_gray(timestamp):
+            return None
+        if location is None:
+            index = tracker.get_scene_idx_for_time(timestamp)
+            locations = tracker.surface_locations.get(self.uid, [])
+            if 0 <= index < len(locations):
+                location = locations[index]
+            elif (
+                timestamp == neon_player.instance().current_ts
+                and not neon_player.instance().headless
+            ):
+                location = self.location
+        if location is None:
+            return None
+
+        def paint(painter: QPainter, time: int) -> None:
+            # Keep the existing render signature compatible with external-camera
+            # content adapters. Never emit signals or leave export state behind.
+            previous = self._location
+            self._location = location
+            try:
+                self.render(painter, time)
+            finally:
+                self._location = previous
+
+        return OverlayFrame(QSizeF(width, height), paint)
+
     def view_surface(self) -> None:
+        """Legacy API entry point; the UI uses the shared Display selector."""
         if self.display_mode is SurfaceDisplayMode.OFF:
             self.display_mode = SurfaceDisplayMode.WINDOW
         else:

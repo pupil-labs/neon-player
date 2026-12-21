@@ -24,11 +24,53 @@ from pupil_labs.neon_player.managers.shortcuts import ShortcutEntry
 from pupil_labs.neon_player.plugins import Plugin
 from pupil_labs.neon_player.plugins.events import EventsPlugin, EventType
 from pupil_labs.neon_player.ui.main_window import MainWindow
+from pupil_labs.neon_player.ui.overlays import OVERLAY_TOGGLE_SHORTCUTS
 from pupil_labs.neon_player.ui.shortcuts import ShortcutsDialog
 from tests.conftest import MockNeonPlayerApp
 
 
-@pytest.mark.parametrize("player_height", [600, 800])
+def test_overlay_shortcuts_use_standard_native_reference(qtbot: QtBot) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.resize(1600, 1000)
+    entries = window.shortcut_manager.collect_shortcuts([])[
+        "Overlays (PiP / icons focused)"
+    ]
+    assert all(entry.builtin for entry in entries.values())
+    keys = [entry.keys[0] for entry in entries.values()]
+    assert keys == [
+        *(QKeySequence(key) for key in OVERLAY_TOGGLE_SHORTCUTS.values()),
+        QKeySequence(Qt.Key.Key_Shift),
+    ]
+    assert "hold while dragging" in list(entries)[-1]
+    dialog = ShortcutsDialog({"Overlays (PiP / icons focused)": entries}, window)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    badges = dialog.findChildren(QLabel, "ShortcutKey")
+    assert [badge.text() for badge in badges] == [
+        key.toString(QKeySequence.NativeText) for key in keys
+    ]
+    assert all(badge.text() for badge in badges)
+    assert all(not badge.property("plugin") for badge in badges)
+
+
+def test_standard_shortcuts_fit_or_scroll_at_small_player_height(qtbot: QtBot) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.resize(1600, 600)
+    window.show()
+    window.show_shortcuts()
+    dialog = window.findChild(ShortcutsDialog)
+    assert dialog is not None
+    cap = round(window.height() * 0.9)
+    assert dialog.height() <= cap
+    scroll = dialog.findChild(QScrollArea)
+    assert scroll is not None
+    # Native font/control metrics decide whether this content needs scrolling.
+    assert scroll.verticalScrollBar().maximum() == 0 or dialog.height() == cap
+
+
+@pytest.mark.parametrize("player_height", [800, 1000])
 def test_shortcut_dialog_stays_compact_when_content_fits(
     qtbot: QtBot, player_height: int
 ) -> None:
