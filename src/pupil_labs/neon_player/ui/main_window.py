@@ -646,8 +646,7 @@ class MainWindow(QMainWindow):
         ShortcutsDialog(shortcuts, self).open()
 
     def open_plugin_selector(self) -> None:
-        if self.settings_panel.plugins_form is not None:
-            self.settings_panel.plugins_form.show_dialog()
+        self.settings_panel.open_plugin_selector()
 
     def reset_docks(self) -> None:
         docks_and_areas = {

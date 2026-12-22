@@ -9,7 +9,7 @@ from qt_property_widgets.utilities import PersistentPropertiesMixin, property_pa
 
 from pupil_labs import neon_player
 from pupil_labs.neon_player import GlobalPluginProperties, Plugin
-from pupil_labs.neon_player.ui.plugin_toggle_form import PluginToggleWidget
+from pupil_labs.neon_player.ui.plugin_selector import PluginSelectorWidget
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +140,7 @@ class RecordingSettings(PersistentPropertiesMixin, QObject):
         self.changed.emit()
 
     @property
-    @property_params(widget=PluginToggleWidget)  # type: ignore[arg-type]
+    @property_params(widget=PluginSelectorWidget)  # type: ignore[arg-type]
     def enabled_plugins(self) -> dict[str, bool]:
         for cls in Plugin.known_classes:
             if cls.__name__ not in self._enabled_plugins:

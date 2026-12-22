@@ -1,7 +1,9 @@
-from typing import cast
+from dataclasses import dataclass
+from enum import Enum
+from typing import NamedTuple
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QKeyEvent
+from PySide6.QtGui import QKeyEvent, QScreen
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -20,7 +22,53 @@ from qt_property_widgets.widgets import PropertyWidget
 from pupil_labs import neon_player
 from pupil_labs.neon_player import Plugin
 
-PLUGIN_SELECTOR_QSS = """
+
+class PluginKind(Enum):
+    BUILTIN = "builtin"
+    EXTERNAL = "external"
+    MISSING = "missing"
+
+    @staticmethod
+    def of(plugin_name: str) -> "PluginKind":
+        try:
+            cls = Plugin.get_class_by_name(plugin_name)
+        except ValueError:
+            return PluginKind.MISSING
+
+        if cls.__module__.startswith(f"{Plugin.__module__}."):
+            return PluginKind.BUILTIN
+
+        return PluginKind.EXTERNAL
+
+
+class _KindStyle(NamedTuple):
+    tint: str
+    border: str
+    legend: str
+
+
+# Kinds without an entry are shown untinted and have no footer legend.
+_KIND_STYLES = {
+    PluginKind.EXTERNAL: _KindStyle("rgba(109, 123, 224, 26)", "#454d66", "External"),
+    PluginKind.MISSING: _KindStyle("rgba(224, 92, 92, 26)", "#664545", "Missing"),
+}
+
+_KIND_QSS = "".join(
+    f"""
+    QWidget#PluginRow[pluginKind="{kind.value}"] {{
+        background: {style.tint};
+        border-radius: 4px;
+    }}
+    QLabel#PluginKindSwatch[pluginKind="{kind.value}"] {{
+        background: {style.tint};
+        border: 1px solid {style.border};
+        border-radius: 2px;
+    }}"""
+    for kind, style in _KIND_STYLES.items()
+)
+
+PLUGIN_SELECTOR_QSS = (
+    """
     #PluginSelectorContainer {
         background: #1c2021;
     }
@@ -51,14 +99,6 @@ PLUGIN_SELECTOR_QSS = """
     }
     QListWidget#PluginSelectorList::item:selected {
         background: #31384d;
-    }
-    QWidget#PluginRow[pluginKind="external"] {
-        background: rgba(109, 123, 224, 26);
-        border-radius: 4px;
-    }
-    QWidget#PluginRow[pluginKind="missing"] {
-        background: rgba(224, 92, 92, 26);
-        border-radius: 4px;
     }
     QListWidget#PluginSelectorList QScrollBar:vertical {
         background: transparent;
@@ -100,6 +140,8 @@ PLUGIN_SELECTOR_QSS = """
         padding: 16px 8px;
     }
 """
+    + _KIND_QSS
+)
 
 
 def plugin_label_lookup(cls_name: str) -> str:
@@ -112,26 +154,32 @@ def plugin_label_lookup(cls_name: str) -> str:
     return f"{cls_name} (missing?)"
 
 
-class PluginToggleWidget(PropertyWidget):
-    value_changed = Signal(object)
+@dataclass
+class _PluginRow:
+    key: str
+    label: str
+    item: QListWidgetItem
+    toggle: QToolButton
+
+
+class PluginSelectorWidget(PropertyWidget):
+    """Filterable, keyboard-navigable list of plugins with enable toggles."""
+
+    close_requested = Signal()
 
     MAX_LIST_HEIGHT = 360
     ROW_HEIGHT = 30
-    EXTERNAL_PLUGIN_BG = QColor("#252a38")
-    MISSING_PLUGIN_BG = QColor("#332225")
 
     @staticmethod
-    def from_property_impl(_prop: property) -> "PluginToggleWidget":
-        return PluginToggleWidget()
+    def from_property_impl(_prop: property) -> "PluginSelectorWidget":
+        return PluginSelectorWidget()
 
     def __init__(self) -> None:
         super().__init__()
         self._enabled_plugins: dict[str, bool] = {}
-        self._row_buttons: dict[str, QToolButton] = {}
-        self._row_items: list[tuple[QListWidgetItem, str, str]] = []
-
-        self.setObjectName("PluginSelectorMenu")
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self._rows: dict[str, _PluginRow] = {}
+        self._screen: QScreen | None = None
+        self._legend_widgets: list[QWidget] = []
 
         container = QWidget(self)
         container.setObjectName("PluginSelectorContainer")
@@ -145,6 +193,7 @@ class PluginToggleWidget(PropertyWidget):
         self.search_input.setObjectName("PluginFilterInput")
         self.search_input.setPlaceholderText("Filter plugins...")
         self.search_input.setClearButtonEnabled(True)
+        self.search_input.installEventFilter(self)
         container_layout.addWidget(self.search_input)
 
         self.list_widget = QListWidget(container)
@@ -160,10 +209,10 @@ class PluginToggleWidget(PropertyWidget):
         self.list_widget.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
         self.list_widget.setUniformItemSizes(True)
         self.list_widget.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.list_widget.setMinimumWidth(270)
         self.list_widget.itemClicked.connect(
             lambda item: self._toggle_plugin(str(item.data(Qt.ItemDataRole.UserRole)))
         )
-
         container_layout.addWidget(self.list_widget)
 
         self.empty_label = QLabel("No matching plugins", container)
@@ -181,7 +230,6 @@ class PluginToggleWidget(PropertyWidget):
         container_layout.addLayout(self.footer)
 
         self.search_input.textChanged.connect(self._apply_filter)
-        self._select_first_visible()
 
     @property
     def value(self) -> dict[str, bool]:
@@ -189,53 +237,56 @@ class PluginToggleWidget(PropertyWidget):
 
     @value.setter
     def value(self, value: dict[str, bool]) -> None:
+        # Keep a copy: toggling must not mutate the bound property's dict, or
+        # the property setter sees no change and never runs.
         self._enabled_plugins = dict(value)
-        kinds = self._populate_rows(value)
-        self._update_footer(kinds)
+        self.list_widget.clear()
+        self._rows.clear()
+
+        kinds: set[PluginKind] = set()
+        for key in sorted(value, key=lambda k: plugin_label_lookup(k).lower()):
+            kind = PluginKind.of(key)
+            kinds.add(kind)
+            self._add_row(key, plugin_label_lookup(key), value[key], kind)
+
+        self._update_legend(kinds)
+        self._apply_filter(self.search_input.text())
+        self._fit_list_height()
 
     def focus_search(self) -> None:
         self.search_input.setFocus()
+
+    def set_screen(self, screen: QScreen | None) -> None:
+        """Cap the list height to a fraction of `screen` from now on."""
+        self._screen = screen
+        self._fit_list_height()
+
+    def _fit_list_height(self) -> None:
+        max_height = self.MAX_LIST_HEIGHT
+        if self._screen is not None:
+            screen_height = self._screen.availableGeometry().height()
+            max_height = min(max_height, int(screen_height * 0.6))
+        content_height = max(
+            self.ROW_HEIGHT, len(self._rows) * (self.ROW_HEIGHT + 2) + 4
+        )
+        self.list_widget.setFixedHeight(min(content_height, max_height))
 
     @staticmethod
     def _set_toggle_visual(button: QToolButton, checked: bool) -> None:
         button.setChecked(checked)
         button.setText("✓" if checked else "")
 
-    def _populate_rows(self, enabled_plugins: dict[str, bool]) -> set[str]:
-        known_by_name = {cls.__name__: cls for cls in Plugin.known_classes}
-        kinds: set[str] = set()
-        sorted_keys = sorted(
-            enabled_plugins.keys(), key=lambda k: plugin_label_lookup(k).lower()
-        )
-
-        for key in sorted_keys:
-            label_text = plugin_label_lookup(key)
-            cls = known_by_name.get(key)
-            if cls is None:
-                kind = "missing"
-            elif cls.__module__.startswith("pupil_labs.neon_player.plugins."):
-                kind = "builtin"
-            else:
-                kind = "external"
-            kinds.add(kind)
-            self._add_row(key, label_text, enabled_plugins[key], kind)
-
-        return kinds
-
-    def _add_row(self, key: str, label_text: str, enabled: bool, kind: str) -> None:
+    def _add_row(
+        self, key: str, label_text: str, enabled: bool, kind: PluginKind
+    ) -> None:
         item = QListWidgetItem(self.list_widget)
         item.setData(Qt.ItemDataRole.UserRole, key)
-        item.setData(Qt.ItemDataRole.UserRole + 1, kind)
         item.setSizeHint(QSize(0, self.ROW_HEIGHT))
-        if kind == "external":
-            item.setBackground(self.EXTERNAL_PLUGIN_BG)
-        elif kind == "missing":
-            item.setBackground(self.MISSING_PLUGIN_BG)
 
         row_widget = QWidget()
         row_widget.setObjectName("PluginRow")
         row_widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        row_widget.setProperty("pluginKind", kind)
+        row_widget.setProperty("pluginKind", kind.value)
         row_layout = QHBoxLayout(row_widget)
         row_layout.setContentsMargins(8, 2, 8, 2)
         row_layout.setSpacing(10)
@@ -254,44 +305,34 @@ class PluginToggleWidget(PropertyWidget):
         row_layout.addWidget(toggle)
 
         self.list_widget.setItemWidget(item, row_widget)
-        self._row_buttons[key] = toggle
-        self._row_items.append((item, key, label_text))
+        self._rows[key] = _PluginRow(key, label_text, item, toggle)
 
-    def adjust_size(self, anchor: QWidget) -> None:
-        max_height = self.MAX_LIST_HEIGHT
-        screen = anchor.screen()
-        if screen is not None:
-            max_height = min(max_height, int(screen.availableGeometry().height() * 0.6))
-        content_height = max(
-            self.ROW_HEIGHT, len(self._row_items) * (self.ROW_HEIGHT + 2) + 4
-        )
-        self.list_widget.setFixedHeight(min(content_height, max_height))
-        self.list_widget.setMinimumWidth(270)
+    def _update_legend(self, kinds: set[PluginKind]) -> None:
+        for widget in self._legend_widgets:
+            self.footer.removeWidget(widget)
+            widget.setParent(None)
+        self._legend_widgets.clear()
 
-    def _update_footer(self, kinds: set[str]) -> QHBoxLayout:
-        for kind, bg, border, label in (
-            ("external", self.EXTERNAL_PLUGIN_BG.name(), "#454d66", "External"),
-            ("missing", self.MISSING_PLUGIN_BG.name(), "#664545", "Missing"),
-        ):
-            if kind in kinds:
-                swatch = QLabel("")
-                swatch.setFixedSize(10, 10)
-                swatch.setStyleSheet(
-                    f"background: {bg}; border: 1px solid {border}; border-radius: 2px;"
-                )
-                kind_label = QLabel(label)
-                kind_label.setObjectName("PluginSelectorHint")
-                self.footer.addWidget(swatch)
-                self.footer.addWidget(kind_label)
-        return self.footer
+        for kind, style in _KIND_STYLES.items():
+            if kind not in kinds:
+                continue
+            swatch = QLabel()
+            swatch.setObjectName("PluginKindSwatch")
+            swatch.setProperty("pluginKind", kind.value)
+            swatch.setFixedSize(10, 10)
+            kind_label = QLabel(style.legend)
+            kind_label.setObjectName("PluginSelectorHint")
+            for widget in (swatch, kind_label):
+                self.footer.addWidget(widget)
+                self._legend_widgets.append(widget)
 
     def _toggle_plugin(self, plugin_key: str) -> None:
         new_state = not self._enabled_plugins.get(plugin_key, False)
         self._enabled_plugins[plugin_key] = new_state
 
-        button = self._row_buttons.get(plugin_key)
-        if button is not None:
-            self._set_toggle_visual(button, new_state)
+        row = self._rows.get(plugin_key)
+        if row is not None:
+            self._set_toggle_visual(row.toggle, new_state)
 
         self.value_changed.emit(self._enabled_plugins)
 
@@ -325,65 +366,62 @@ class PluginToggleWidget(PropertyWidget):
     def _toggle_selected(self) -> None:
         item = self.list_widget.currentItem()
         if item is not None and not item.isHidden():
-            key = item.data(Qt.ItemDataRole.UserRole)
-            if isinstance(key, str):
-                self._toggle_plugin(key)
+            self._toggle_plugin(str(item.data(Qt.ItemDataRole.UserRole)))
 
     def _apply_filter(self, text: str) -> None:
         query = text.strip().lower()
         visible_count = 0
-        for item, key, label_text in self._row_items:
-            matches = not query or query in label_text.lower() or query in key.lower()
-            item.setHidden(not matches)
+        for row in self._rows.values():
+            matches = (
+                not query or query in row.label.lower() or query in row.key.lower()
+            )
+            row.item.setHidden(not matches)
             if matches:
                 visible_count += 1
         self.empty_label.setVisible(visible_count == 0)
         self.list_widget.setVisible(visible_count > 0)
         self._select_first_visible()
 
-
-class PluginToggleMenu(QMenu):
-    def __init__(self, parent: QWidget) -> None:
-        super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-
-        app = neon_player.instance()
-        settings = app.recording_settings
-        assert settings is not None, "Recording settings are required to manage plugins"
-        self.form = cast(
-            PluginToggleWidget,
-            PluginToggleWidget.from_property("enabled_plugins", settings),
-        )
-        assert self.form is not None, "Enabled plugins must have a property form"
-        self.form.adjust_size(parent)
-        self.form.search_input.installEventFilter(self)
-        layout = self.form.layout()
-        assert layout is not None, "Plugin manager form must have a layout"
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(5)
-
-        action = QWidgetAction(self)
-        action.setDefaultWidget(self.form)
-        self.addAction(action)
-        self.aboutToShow.connect(self.form.focus_search)
-
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if watched is self.form.search_input and event.type() == QEvent.Type.KeyPress:
+        if watched is self.search_input and event.type() == QEvent.Type.KeyPress:
             assert isinstance(event, QKeyEvent)
             key = event.key()
             if key == Qt.Key.Key_Down:
-                self.form._move_selection(1)
+                self._move_selection(1)
                 return True
             if key == Qt.Key.Key_Up:
-                self.form._move_selection(-1)
+                self._move_selection(-1)
                 return True
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                self.form._toggle_selected()
+                self._toggle_selected()
                 return True
             if key == Qt.Key.Key_Escape:
-                if self.form.search_input.text():
-                    self.form.search_input.clear()
+                if self.search_input.text():
+                    self.search_input.clear()
                 else:
-                    self.close()
+                    self.close_requested.emit()
                 return True
         return super().eventFilter(watched, event)
+
+
+class PluginSelectorMenu(QMenu):
+    """Popup menu hosting a `PluginSelectorWidget` bound to the recording's
+    enabled plugins."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setObjectName("PluginSelectorMenu")
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+
+        settings = neon_player.instance().recording_settings
+        assert settings is not None, "Recording settings are required to manage plugins"
+        selector = PluginSelectorWidget.from_property("enabled_plugins", settings)
+        assert isinstance(selector, PluginSelectorWidget)
+        self.selector = selector
+        self.selector.set_screen(parent.screen())
+        self.selector.close_requested.connect(self.close)
+
+        action = QWidgetAction(self)
+        action.setDefaultWidget(self.selector)
+        self.addAction(action)
+        self.aboutToShow.connect(self.selector.focus_search)

@@ -16,7 +16,7 @@ from qt_property_widgets.widgets import PropertyForm
 from pupil_labs import neon_player
 from pupil_labs.neon_player import Plugin
 from pupil_labs.neon_player.ui import ListPropertyAppenderAction
-from pupil_labs.neon_player.ui.plugin_toggle_form import PluginToggleMenu
+from pupil_labs.neon_player.ui.plugin_selector import PluginSelectorMenu
 
 
 class RecordingInfoWidget(QWidget):
@@ -72,13 +72,13 @@ class PluginManagerWidget(QWidget):
         self.button.setText("Add/Remove")
         self.button.setObjectName("PluginManagerHeaderAction")
         layout.addWidget(self.button)
-        self.button.clicked.connect(self.show_dialog)
+        self.button.clicked.connect(self.show_plugin_selector)
         self.button.setCursor(Qt.CursorShape.PointingHandCursor)
 
-    def show_dialog(self) -> None:
-        menu = PluginToggleMenu(self.button)
+    def show_plugin_selector(self) -> None:
+        menu = PluginSelectorMenu(self.button)
 
-        # Align the right sides of the menu and button
+        # Right-align the menu's edge with the button's edge
         bottom_right_corner = self.button.mapToGlobal(self.button.rect().bottomRight())
         menu_width_offset = QPoint(menu.sizeHint().width(), 0)
         menu.exec(bottom_right_corner - menu_width_offset)
@@ -125,6 +125,10 @@ class SettingsPanel(QScrollArea):
             self.content_layout.removeWidget(self.plugins_form)
             self.plugins_form.deleteLater()
             self.plugins_form = None
+
+    def open_plugin_selector(self) -> None:
+        if self.plugins_form is not None:
+            self.plugins_form.show_plugin_selector()
 
     def add_plugin_settings(self, instance: Plugin) -> None:
         app = neon_player.instance()
