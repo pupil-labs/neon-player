@@ -94,7 +94,6 @@ _PLUGIN_SELECTOR_QSS = """
     }
     QListWidget#PluginSelectorList::item:selected {
         background: #31384d;
-        border-left: 2px solid #6d7be0;
     }
     QWidget#PluginRow[pluginBuiltin="false"] {
         background: rgba(109, 123, 224, 26);
