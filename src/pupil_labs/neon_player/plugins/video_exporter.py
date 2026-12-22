@@ -77,7 +77,7 @@ class VideoExporter(neon_player.Plugin):
         frame = QImage(frame_size, QImage.Format.Format_RGB32)
         painter = QPainter(frame)
 
-        self.app.render_to(painter)
+        self.render_for_export(painter, self.app.current_ts)
         painter.end()
         frame.save(str(file_path_str))
 
@@ -97,7 +97,7 @@ class VideoExporter(neon_player.Plugin):
         frame = QImage(frame_size, QImage.Format.Format_RGB32)
         painter = QPainter(frame)
 
-        self.app.render_to(painter)
+        self.render_for_export(painter, self.app.current_ts)
         painter.end()
 
         clipboard = neon_player.instance().clipboard()

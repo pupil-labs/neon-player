@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 from pandas.errors import ChainedAssignmentError  # type: ignore[attr-defined]
 from pupil_labs.neon_recording.sample import match_ts
-from PySide6.QtCore import QTimer, Signal
+from PySide6.QtCore import QRectF, QTimer, Signal
 from PySide6.QtGui import QAction, QIcon, QPainter
 from PySide6.QtWidgets import (
     QApplication,
@@ -734,7 +734,9 @@ class NeonPlayerApp(QApplication):
         scene_idx = match_ts([t], recording.scene.time, method, tolerance)[0]  # type: ignore[arg-type]  # Neon Recording mistypes its timestamp arrays.
         return -1 if np.isnan(scene_idx) else int(scene_idx)
 
-    def render_to(self, painter: QPainter, ts: int | None = None) -> None:
+    def render_to(
+        self, painter: QPainter, ts: int | None = None, *, include_overlays: bool = True
+    ) -> None:
         if ts is None:
             ts = self.current_ts
 
@@ -751,6 +753,21 @@ class NeonPlayerApp(QApplication):
             painter.setPen(pen)
             painter.setFont(font)
             painter.setOpacity(1.0)
+
+        if include_overlays and self.recording is not None:
+            from pupil_labs.neon_player.overlays import render_overlays  # noqa: PLC0415
+
+            render_overlays(
+                painter,
+                (item for plugin in self.plugins for item in plugin.get_overlays()),
+                QRectF(
+                    0,
+                    0,
+                    self.recording.scene.width or 0,
+                    self.recording.scene.height or 0,
+                ),
+                ts,
+            )
 
     def export_all(self, export_path: Path) -> None:
         timestamp_str = time.strftime("%Y-%m-%d_%H-%M-%S")

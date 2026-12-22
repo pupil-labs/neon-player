@@ -23,6 +23,7 @@
             - on_recording_loaded
             - on_disabled
             - render
+            - get_overlays
             - trigger_scene_update
             - get_scene_idx_for_time
             - is_time_gray

@@ -12,6 +12,7 @@ from qt_property_widgets.utilities import PersistentPropertiesMixin, property_pa
 from qt_property_widgets.widgets import PropertyForm
 
 from pupil_labs import neon_player
+from pupil_labs.neon_player.overlays import Overlay
 from pupil_labs.neon_player.ui import QtShortcutType
 from pupil_labs.neon_player.ui.timeline_dock import TimeLineDock
 
@@ -253,6 +254,14 @@ class Plugin(PersistentPropertiesMixin, QObject):
                 pixel coordinates.
             time_in_recording: Timestamp of the frame being drawn (in nanoseconds).
         """
+
+    def get_overlays(self) -> list["Overlay"]:
+        """Return this plugin's reusable overlay items in back-to-front order.
+
+        Content factories must resolve the requested timestamp without requiring
+        a visible widget. Reattach runtime factories after restoring settings.
+        """
+        return []
 
     def trigger_scene_update(self) -> None:
         """Ask Neon Player to redraw the scene video.

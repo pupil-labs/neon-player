@@ -1,9 +1,22 @@
+import contextlib
 from typing import TYPE_CHECKING
 
 import numpy as np
 import numpy.typing as npt
-from PySide6.QtCore import QPointF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QIcon, QMouseEvent, QPainter, QPaintEvent, QPixmap
+from PySide6.QtCore import (
+    QPointF,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import (
+    QIcon,
+    QMouseEvent,
+    QPainter,
+    QPaintEvent,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -12,11 +25,17 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from qt_property_widgets.expander import Expander
+from qt_property_widgets.utilities import asset_path as qpw_asset_path
 from qt_property_widgets.widgets import PropertyForm
 
 from pupil_labs import neon_player
 from pupil_labs.neon_player import Plugin
-from pupil_labs.neon_player.plugins.gaze import GazeDataPlugin
+from pupil_labs.neon_player.overlays import Overlay
+from pupil_labs.neon_player.ui.overlays import (
+    OverlayControls,
+    OverlayView,
+)
 from pupil_labs.neon_player.ui.timeline_dock_tooltips import (
     TimelineBarSeriesHover,
     TimelineTooltipContext,
@@ -28,6 +47,88 @@ if TYPE_CHECKING:
     from pupil_labs.neon_player.plugins.surface_tracking.tracked_surface import (
         TrackedSurface,
     )
+
+
+class SurfaceViewSettings(Expander):
+    """Unindented view-options disclosure with checked meaning expanded."""
+
+    def __init__(
+        self, *, title: str, content_widget: QWidget, expanded: bool = False
+    ) -> None:
+        super().__init__(title=title, content_widget=content_widget, expanded=expanded)
+        self.expander_button.setIconSize(QSize(12, 12))
+        self.controls_layout.setContentsMargins(0, 0, 0, 0)
+        self.controls_layout.setSpacing(4)
+        content_widget.setContentsMargins(0, 0, 0, 0)
+        content_layout = content_widget.layout()
+        if content_layout is not None:
+            margins = content_layout.contentsMargins()
+            content_layout.setContentsMargins(0, margins.top(), 0, margins.bottom())
+        layout = self.layout()
+        assert layout is not None
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.expanded = expanded
+
+    @property
+    def expanded(self) -> bool:
+        return self.expander_button.isChecked()
+
+    @expanded.setter
+    def expanded(self, value: bool) -> None:
+        self.expander_button.setChecked(value)
+        icon_name = "arrow-down.svg" if value else "arrow-right.svg"
+        self.expander_button.setIcon(QIcon(str(qpw_asset_path(icon_name))))
+        if self.content_widget is not None:
+            self.content_widget.setVisible(value)
+        self.setProperty("expanded", value)
+        self.expanded_changed.emit(value)
+
+    def on_expand_toggled(self) -> None:
+        self.expanded = self.expander_button.isChecked()
+
+
+class SurfaceOverlayControls(OverlayControls):
+    """One display selector with collapsible content settings for a surface."""
+
+    def __init__(self, overlay: Overlay) -> None:
+        self._surface: TrackedSurface | None = None
+        self.view_options: PropertyForm | None = None
+        self.view_settings: SurfaceViewSettings | None = None
+        super().__init__(overlay)
+        self.destroyed.connect(self._disconnect_surface)
+
+    def _disconnect_surface(self) -> None:
+        if self._surface is not None:
+            with contextlib.suppress(RuntimeError, TypeError):
+                self._surface.changed.disconnect(self._sync_view_options)
+            self._surface = None
+
+    def on_bind(self, instance: "TrackedSurface") -> None:
+        self._disconnect_surface()
+        super().on_bind(instance)
+        self._surface = instance
+        instance.changed.connect(self._sync_view_options)
+
+    def _setup_form(self) -> None:
+        expanded = self.view_settings.expanded if self.view_settings else False
+        super()._setup_form()
+        self.primary_prop_layout.setContentsMargins(0, 4, 0, 0)
+        self.view_options = None
+        self.view_settings = None
+        if self._surface is not None:
+            self.view_options = PropertyForm(self._surface.preview_options)
+            self.view_settings = SurfaceViewSettings(
+                title="View settings",
+                content_widget=self.view_options,
+                expanded=expanded,
+            )
+            self.primary_prop_layout.addWidget(self.view_settings)
+
+    def _sync_view_options(self) -> None:
+        if self._surface is not None and self.view_options is not None:
+            options = self._surface.preview_options
+            if self.view_options.value is not options:
+                self.view_options.value = options
 
 
 def marker_visibility_tooltip(context: TimelineTooltipContext) -> str:
@@ -204,35 +305,56 @@ class SurfaceHandle(QWidget):
         self.position_changed.emit(self.new_pos)
 
 
-class SurfaceViewWidget(VideoRenderWidget):
+class SurfaceViewWidget(OverlayView):
     def __init__(
         self,
         surface: "TrackedSurface",
+        parent: QWidget | None = None,
     ) -> None:
-        super().__init__()
-
+        super().__init__(
+            surface.overlay, lambda: neon_player.instance().current_ts, parent
+        )
         self.surface = surface
-        self.surface.changed.connect(self.refit_rect)
-        self.surface.surface_location_changed.connect(self.update)
+        self._watched_signals: list[tuple[object, object]] = []
+        self._watch(self.surface.changed, self.refit_rect)
+        self._watch(self.surface.surface_location_changed, self.update)
+        self._watch(neon_player.instance().position_changed, self.update)
+        for name in ("GazeDataPlugin", "ExternalCameraPlugin"):
+            plugin = Plugin.get_instance_by_name(name)
+            if plugin is not None:
+                self._watch(plugin.changed, self.update)
 
         self.tracker_plugin = surface.tracker_plugin
 
-        self.refit_rect()
+    def _watch(self, signal: object, slot: object) -> None:
+        signal.connect(slot)  # type: ignore[attr-defined]
+        self._watched_signals.append((signal, slot))
+
+    def dispose(self) -> None:
+        if self._disposed:
+            return
+        super().dispose()
+        for signal, slot in self._watched_signals:
+            with contextlib.suppress(RuntimeError, TypeError):
+                signal.disconnect(slot)  # type: ignore[attr-defined]
+        self._watched_signals.clear()
 
     def refit_rect(self) -> None:
-        self.fit_rect(QSize(*self.surface.preview_options.render_size))
-        self.update()
+        if not self._disposed:
+            self.update()
 
-    def paintEvent(self, _event: QPaintEvent) -> None:
-        painter = QPainter(self)
-        if self.tracker_plugin.is_time_gray() or self.surface.location is None:
-            painter.fillRect(0, 0, self.width(), self.height(), Qt.GlobalColor.gray)
+    def paintEvent(self, event: QPaintEvent) -> None:
+        if self._disposed:
             return
-
-        painter.fillRect(0, 0, self.width(), self.height(), Qt.GlobalColor.black)
-        self.transform_painter(painter)
-        self.surface.render(painter, neon_player.instance().current_ts)
+        painter = QPainter(self)
+        painter.fillRect(
+            self.rect(),
+            Qt.GlobalColor.gray
+            if self.surface.location is None
+            else Qt.GlobalColor.black,
+        )
         painter.end()
+        super().paintEvent(event)
 
 
 class SurfaceViewWindow(QSplitter):
@@ -250,16 +372,28 @@ class SurfaceViewWindow(QSplitter):
         self.options_container = QWidget()
         self.options_container_layout = QVBoxLayout()
         self.options_container.setLayout(self.options_container_layout)
-        self.options_container_layout.addWidget(self.options_widget)
+        self.options_expander = SurfaceViewSettings(
+            title="View settings", content_widget=self.options_widget, expanded=True
+        )
+        self.options_container_layout.addWidget(self.options_expander)
         self.options_container_layout.addStretch()
 
         self.addWidget(self.options_container)
+        self.surface = surface
+        self._disposed = False
+        surface.changed.connect(self._sync_options)
 
-        surface.preview_options.changed.connect(surface.changed.emit)
-        surface.changed.connect(self.view_widget.refit_rect)
+    def dispose(self) -> None:
+        if self._disposed:
+            return
+        self._disposed = True
+        self.view_widget.dispose()
+        with contextlib.suppress(RuntimeError, TypeError):
+            self.surface.changed.disconnect(self._sync_options)
 
-        gaze_plugin = Plugin.get_instance_by_name("GazeDataPlugin")
-        assert isinstance(gaze_plugin, GazeDataPlugin), (
-            "Surface view requires a gaze data plugin"
-        )
-        gaze_plugin.changed.connect(self.view_widget.refit_rect)
+    def _sync_options(self) -> None:
+        if (
+            not self._disposed
+            and self.options_widget.value is not self.surface.preview_options
+        ):
+            self.options_widget.value = self.surface.preview_options

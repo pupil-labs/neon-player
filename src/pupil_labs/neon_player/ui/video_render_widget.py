@@ -109,8 +109,8 @@ class ScalingWidget(QOpenGLWidget):
         super().resizeEvent(event)
         self.adjust_size()
         for child in self.children():
-            assert isinstance(child, QWidget), "Scaling widget children must be widgets"
-            self.update_child_position(child)
+            if isinstance(child, QWidget):
+                self.update_child_position(child)
 
     def adjust_size(self) -> None:
         app = neon_player.instance()
@@ -188,5 +188,6 @@ class VideoRenderWidget(ScalingWidget):
         painter = QPainter(self)
         self.transform_painter(painter)
 
-        neon_player.instance().render_to(painter)
+        # PiP child hosts use the same compositor; avoid painting them twice.
+        neon_player.instance().render_to(painter, include_overlays=False)
         painter.end()

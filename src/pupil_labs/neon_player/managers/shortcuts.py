@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QMenu, QMenuBar
 
 from pupil_labs.neon_player.plugins import Plugin
 from pupil_labs.neon_player.ui import QtShortcutType
+from pupil_labs.neon_player.ui.overlays import overlay_shortcuts
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +91,7 @@ class ShortcutManager:
             "Welcome": {
                 "Recent recordings": "R",
             },
+            "Overlays (PiP / icons focused)": overlay_shortcuts(),
             "Recent recordings": {
                 "Move selection up": [Qt.Key.Key_Up, "K"],
                 "Move selection down": [Qt.Key.Key_Down, "J"],
