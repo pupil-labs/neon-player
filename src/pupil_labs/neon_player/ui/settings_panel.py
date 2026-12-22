@@ -96,8 +96,12 @@ _PLUGIN_SELECTOR_QSS = """
     QListWidget#PluginSelectorList::item:selected {
         background: #31384d;
     }
-    QWidget#PluginRow[pluginBuiltin="false"] {
+    QWidget#PluginRow[pluginKind="external"] {
         background: rgba(109, 123, 224, 26);
+        border-radius: 4px;
+    }
+    QWidget#PluginRow[pluginKind="missing"] {
+        background: rgba(224, 92, 92, 26);
         border-radius: 4px;
     }
     QListWidget#PluginSelectorList QScrollBar:vertical {
@@ -146,6 +150,7 @@ class _PluginSelectorMenu(QMenu):
     MAX_LIST_HEIGHT = 360
     ROW_HEIGHT = 30
     EXTERNAL_PLUGIN_BG = QColor("#252a38")
+    MISSING_PLUGIN_BG = QColor("#332225")
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
@@ -190,7 +195,7 @@ class _PluginSelectorMenu(QMenu):
             lambda item: self._toggle_plugin(str(item.data(Qt.ItemDataRole.UserRole)))
         )
 
-        has_external = self._populate_rows()
+        kinds = self._populate_rows()
         self._size_list(parent)
         container_layout.addWidget(self.list_widget)
 
@@ -199,7 +204,7 @@ class _PluginSelectorMenu(QMenu):
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_label.setVisible(False)
         container_layout.addWidget(self.empty_label)
-        container_layout.addLayout(self._build_footer(container, has_external))
+        container_layout.addLayout(self._build_footer(container, kinds))
 
         self.search_input.textChanged.connect(self._apply_filter)
         self._select_first_visible()
@@ -214,38 +219,40 @@ class _PluginSelectorMenu(QMenu):
         button.setChecked(checked)
         button.setText("✓" if checked else "")
 
-    def _populate_rows(self) -> bool:
+    def _populate_rows(self) -> set[str]:
         enabled_plugins = dict(self._settings.enabled_plugins)
-        builtin_names = {
-            cls.__name__
-            for cls in Plugin.known_classes
-            if cls.__module__.startswith("pupil_labs.neon_player.plugins.")
-        }
-        has_external = False
+        known_by_name = {cls.__name__: cls for cls in Plugin.known_classes}
+        kinds: set[str] = set()
         sorted_keys = sorted(
             enabled_plugins.keys(), key=lambda k: plugin_label_lookup(k).lower()
         )
         for key in sorted_keys:
             label_text = plugin_label_lookup(key)
-            is_builtin = key in builtin_names
-            has_external = has_external or not is_builtin
-            self._add_row(key, label_text, enabled_plugins[key], is_builtin)
-        return has_external
+            cls = known_by_name.get(key)
+            if cls is None:
+                kind = "missing"
+            elif cls.__module__.startswith("pupil_labs.neon_player.plugins."):
+                kind = "builtin"
+            else:
+                kind = "external"
+            kinds.add(kind)
+            self._add_row(key, label_text, enabled_plugins[key], kind)
+        return kinds
 
-    def _add_row(
-        self, key: str, label_text: str, enabled: bool, is_builtin: bool
-    ) -> None:
+    def _add_row(self, key: str, label_text: str, enabled: bool, kind: str) -> None:
         item = QListWidgetItem(self.list_widget)
         item.setData(Qt.ItemDataRole.UserRole, key)
-        item.setData(Qt.ItemDataRole.UserRole + 1, is_builtin)
+        item.setData(Qt.ItemDataRole.UserRole + 1, kind)
         item.setSizeHint(QSize(0, self.ROW_HEIGHT))
-        if not is_builtin:
+        if kind == "external":
             item.setBackground(self.EXTERNAL_PLUGIN_BG)
+        elif kind == "missing":
+            item.setBackground(self.MISSING_PLUGIN_BG)
 
         row_widget = QWidget()
         row_widget.setObjectName("PluginRow")
         row_widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        row_widget.setProperty("pluginBuiltin", is_builtin)
+        row_widget.setProperty("pluginKind", kind)
         row_layout = QHBoxLayout(row_widget)
         row_layout.setContentsMargins(8, 2, 8, 2)
         row_layout.setSpacing(10)
@@ -278,24 +285,27 @@ class _PluginSelectorMenu(QMenu):
         self.list_widget.setFixedHeight(min(content_height, max_height))
         self.list_widget.setMinimumWidth(270)
 
-    def _build_footer(self, container: QWidget, has_external: bool) -> QHBoxLayout:
+    def _build_footer(self, container: QWidget, kinds: set[str]) -> QHBoxLayout:
         footer = QHBoxLayout()
         footer.setContentsMargins(2, 2, 2, 0)
         footer.setSpacing(6)
         hint = QLabel("↑↓ Navigate · Enter Toggle · Esc Close", container)
         hint.setObjectName("PluginSelectorHint")
         footer.addWidget(hint, 1)
-        if has_external:
-            swatch = QLabel(container)
-            swatch.setFixedSize(10, 10)
-            swatch.setStyleSheet(
-                f"background: {self.EXTERNAL_PLUGIN_BG.name()}; "
-                "border: 1px solid #454d66; border-radius: 2px;"
-            )
-            ext_label = QLabel("External", container)
-            ext_label.setObjectName("PluginSelectorHint")
-            footer.addWidget(swatch)
-            footer.addWidget(ext_label)
+        for kind, bg, border, label in (
+            ("external", self.EXTERNAL_PLUGIN_BG.name(), "#454d66", "External"),
+            ("missing", self.MISSING_PLUGIN_BG.name(), "#664545", "Missing"),
+        ):
+            if kind in kinds:
+                swatch = QLabel(container)
+                swatch.setFixedSize(10, 10)
+                swatch.setStyleSheet(
+                    f"background: {bg}; border: 1px solid {border}; border-radius: 2px;"
+                )
+                kind_label = QLabel(label, container)
+                kind_label.setObjectName("PluginSelectorHint")
+                footer.addWidget(swatch)
+                footer.addWidget(kind_label)
         return footer
 
     def _toggle_plugin(self, plugin_key: str) -> None:

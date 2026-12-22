@@ -1,3 +1,4 @@
+import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QLineEdit, QListWidget
@@ -88,14 +89,25 @@ def test_plugin_selector_filter_keyboard_and_click_toggle(
     assert list_widget.isHidden()
 
 
-def test_plugin_selector_distinguishes_builtin_and_external_plugins(
+def test_plugin_selector_distinguishes_builtin_external_and_missing_plugins(
     qapp: MockNeonPlayerApp,
     qtbot: QtBot,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    class _ExternalDemoPlugin(GazeDataPlugin):
+        label = "External Demo"
+
+    _ExternalDemoPlugin.__module__ = "external_demo_plugin"
+    monkeypatch.setattr(
+        GazeDataPlugin,
+        "known_classes",
+        [*GazeDataPlugin.known_classes, _ExternalDemoPlugin],
+    )
     settings = RecordingSettings()
     settings._enabled_plugins = {
         GazeDataPlugin.__name__: True,
-        "ExternalDemoPlugin": False,
+        _ExternalDemoPlugin.__name__: False,
+        "MissingDemoPlugin": False,
     }
     qapp.recording_settings = settings
 
@@ -109,10 +121,20 @@ def test_plugin_selector_distinguishes_builtin_and_external_plugins(
         str(list_widget.item(i).data(Qt.ItemDataRole.UserRole)): list_widget.item(i)
         for i in range(list_widget.count())
     }
-    builtin_widget = list_widget.itemWidget(rows[GazeDataPlugin.__name__])
-    external_widget = list_widget.itemWidget(rows["ExternalDemoPlugin"])
-    assert builtin_widget.property("pluginBuiltin") is True
-    assert external_widget.property("pluginBuiltin") is False
+    assert (
+        list_widget.itemWidget(rows[GazeDataPlugin.__name__]).property("pluginKind")
+        == "builtin"
+    )
+    assert (
+        list_widget.itemWidget(rows[_ExternalDemoPlugin.__name__]).property(
+            "pluginKind"
+        )
+        == "external"
+    )
+    assert (
+        list_widget.itemWidget(rows["MissingDemoPlugin"]).property("pluginKind")
+        == "missing"
+    )
 
 
 def test_plugin_selector_shortcut_registered_in_tools_menu(
