@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from pupil_labs.neon_recording import NeonRecording
 from PySide6.QtGui import QColor, QImage, QPainter
+from qt_property_widgets.widgets import PropertyForm
 
 from pupil_labs.neon_player.plugins.blinks import BlinksPlugin
 from pupil_labs.neon_player.plugins.gaze import (
@@ -281,10 +282,22 @@ def test_gaze_viz_uses_blink_color_only_when_blinks_plugin_enabled(
     disabled_img = _render_gaze_image(plugin, 100)
     assert disabled_img.pixelColor(*sample_point) == original_color
 
-    # Enabled BlinksPlugin -> #B3B2B8 during blink, normal color outside blink.
+    # Enabled BlinksPlugin -> default #B3B2B8 (alpha 128) during blink,
+    # custom blink_color when configured, normal color outside blink.
     monkeypatch.setitem(qapp.plugins_by_class, "BlinksPlugin", BlinksPlugin())
     blink_img = _render_gaze_image(plugin, 100)
-    assert blink_img.pixelColor(*sample_point) == QColor(BLINK_GAZE_COLOR)
+    blink_px = blink_img.pixelColor(*sample_point)
+    expected_default = QColor(BLINK_GAZE_COLOR)
+    assert abs(blink_px.red() - expected_default.red()) <= 1
+    assert abs(blink_px.green() - expected_default.green()) <= 1
+    assert abs(blink_px.blue() - expected_default.blue()) <= 1
+    assert blink_px.alpha() == 128
+    assert viz.color == original_color
+
+    custom_blink = QColor(0, 128, 255, 255)
+    viz.blink_color = custom_blink
+    custom_img = _render_gaze_image(plugin, 100)
+    assert custom_img.pixelColor(*sample_point) == custom_blink
     assert viz.color == original_color
 
     non_blink_img = _render_gaze_image(plugin, 0)
@@ -323,5 +336,31 @@ def test_gaze_raw_aggregation_splits_blinking_and_non_blinking_samples(
     assert abs(blink_px.red() - expected_blink.red()) <= 1
     assert abs(blink_px.green() - expected_blink.green()) <= 1
     assert abs(blink_px.blue() - expected_blink.blue()) <= 1
-    assert blink_px.alpha() == 200
+    assert blink_px.alpha() == 128
     assert viz.color == QColor(255, 0, 0, 200)
+
+
+@pytest.mark.parametrize("viz_class", [CircleViz, CrosshairViz])
+def test_blink_color_widget_visible_only_when_blinks_plugin_enabled(
+    viz_class: type[CircleViz] | type[CrosshairViz],
+    qapp: "MockNeonPlayerApp",
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    qapp.plugins_by_class.pop("BlinksPlugin", None)
+    viz = viz_class()
+    form = PropertyForm(viz)
+    widget = form.property_widgets["blink_color"]
+    label = form._widget_labels[widget]
+
+    assert widget.isHidden()
+    assert label.isHidden()
+
+    monkeypatch.setitem(qapp.plugins_by_class, "BlinksPlugin", BlinksPlugin())
+    viz.blink_visibility_changed.emit()
+    assert not widget.isHidden()
+    assert not label.isHidden()
+
+    monkeypatch.delitem(qapp.plugins_by_class, "BlinksPlugin")
+    viz.blink_visibility_changed.emit()
+    assert widget.isHidden()
+    assert label.isHidden()

@@ -1,3 +1,4 @@
+import contextlib
 import enum
 import logging
 import typing as T
@@ -82,9 +83,18 @@ class GazeDataPlugin(neon_player.Plugin):
 
         self.header_action = ListPropertyAppenderAction("visualizations", "+ Add viz")
 
+    def _notify_blink_visibility(self) -> None:
+        for viz in self._visualizations:
+            viz.blink_visibility_changed.emit()
+
     def on_recording_loaded(self, recording: NeonRecording) -> None:
         for viz in self._visualizations:
             viz.on_recording_loaded(recording)
+
+        settings = self.app.recording_settings
+        if settings is not None:
+            settings.plugins_changed.connect(self._notify_blink_visibility)
+        self._notify_blink_visibility()
 
         try:
             self.worn_data = recording.worn
@@ -113,6 +123,10 @@ class GazeDataPlugin(neon_player.Plugin):
             )
 
     def on_disabled(self) -> None:
+        settings = self.app.recording_settings
+        if settings is not None:
+            with contextlib.suppress(RuntimeError, TypeError):
+                settings.plugins_changed.disconnect(self._notify_blink_visibility)
         if self.worn_data:
             self.get_timeline().remove_timeline_plot("Worn")
             self.worn_data = None
@@ -284,6 +298,7 @@ class GazeDataPlugin(neon_player.Plugin):
 
 class GazeVisualization(PersistentPropertiesMixin, QObject):
     changed = Signal()
+    blink_visibility_changed = Signal()
 
     _known_types: T.ClassVar[list[type["GazeVisualization"]]] = []
 
@@ -295,6 +310,11 @@ class GazeVisualization(PersistentPropertiesMixin, QObject):
         self._show_when_not_worn = False
 
         self.recording: NeonRecording | None = None
+
+    @staticmethod
+    def _blinks_plugin_enabled() -> bool:
+        app = neon_player.instance(required=False)
+        return app is not None and "BlinksPlugin" in app.plugins_by_class
 
     def render(
         self,
@@ -364,6 +384,7 @@ class CircleViz(GazeVisualization):
     def __init__(self) -> None:
         super().__init__()
         self._color = QColor(255, 0, 0, 128)
+        self._blink_color = QColor(179, 178, 184, 128)
         self._radius = 30
         self._stroke_width = 10
         self._applied_radius: float = self._radius
@@ -406,6 +427,18 @@ class CircleViz(GazeVisualization):
         self._color = value
 
     @property
+    @property_params(
+        visibility_source="_blinks_plugin_enabled",
+        visibility_changed_signal="blink_visibility_changed",  # type: ignore[arg-type]
+    )
+    def blink_color(self) -> QColor:
+        return self._blink_color
+
+    @blink_color.setter
+    def blink_color(self, value: QColor) -> None:
+        self._blink_color = value
+
+    @property
     @property_params(min=1, max=999)
     def radius(self) -> int:
         return self._radius
@@ -432,6 +465,7 @@ class CrosshairViz(GazeVisualization):
     def __init__(self) -> None:
         super().__init__()
         self._color = QColor(0, 255, 0, 128)
+        self._blink_color = QColor(179, 178, 184, 128)
         self._size = 40
         self._gap_size = 20
         self._stroke_width = 5
@@ -493,6 +527,18 @@ class CrosshairViz(GazeVisualization):
     @color.setter
     def color(self, value: QColor) -> None:
         self._color = value
+
+    @property
+    @property_params(
+        visibility_source="_blinks_plugin_enabled",
+        visibility_changed_signal="blink_visibility_changed",  # type: ignore[arg-type]
+    )
+    def blink_color(self) -> QColor:
+        return self._blink_color
+
+    @blink_color.setter
+    def blink_color(self, value: QColor) -> None:
+        self._blink_color = value
 
     @property
     @property_params(min=0, max=1920)
@@ -565,8 +611,12 @@ def _render_gaze_viz(
 
     color = getattr(viz, "color", None)
     if isinstance(color, QColor):
-        blink_color = QColor(BLINK_GAZE_COLOR)
-        blink_color.setAlpha(color.alpha())
+        custom_blink = getattr(viz, "blink_color", None)
+        if isinstance(custom_blink, QColor):
+            blink_color = QColor(custom_blink)
+        else:
+            blink_color = QColor(BLINK_GAZE_COLOR)
+            blink_color.setAlpha(color.alpha())
         viz.color = blink_color  # type: ignore[attr-defined]
         try:
             viz.render(painter, points[blinking])
