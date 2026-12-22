@@ -1,14 +1,18 @@
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
 import numpy as np
 import pandas as pd
 import pytest
+from pupil_labs.marker_mapper import utils as marker_mapper_utils
 from pupil_labs.neon_recording.timeseries.gaze import GazeTimeseries
 from PySide6.QtCore import QPointF
+from PySide6.QtGui import QImage, QPainter
 
-from pupil_labs.neon_player.plugins.gaze import GazeDataPlugin
+from pupil_labs.neon_player.plugins.blinks import BlinksPlugin
+from pupil_labs.neon_player.plugins.gaze import Aggregation, CircleViz, GazeDataPlugin
 from pupil_labs.neon_player.plugins.surface_tracking import SurfaceTrackingPlugin
 from pupil_labs.neon_player.plugins.surface_tracking.surface_tracking import (
     DetectedMarker,
@@ -17,7 +21,7 @@ from pupil_labs.neon_player.plugins.surface_tracking.tracked_surface import (
     TrackedSurface,
 )
 from pupil_labs.neon_player.plugins.surface_tracking.ui import MarkerEditWidget
-from tests.mocks import mock_gaze_timeseries
+from tests.mocks import MockBlinks, mock_gaze_timeseries, mock_worn_timeseries
 
 if TYPE_CHECKING:
     from tests.conftest import MockNeonPlayerApp
@@ -217,3 +221,78 @@ def test_moving_corner_refreshes_current_location_before_invalidation(
         plugin.markers_by_frame[0], plugin.camera
     )
     np.testing.assert_allclose(surface.location, expected)
+
+
+class _MockSurfaceScene:
+    width = 1600
+    height = 1200
+
+    def __getitem__(self, _idx: int) -> SimpleNamespace:
+        return SimpleNamespace(bgr=np.zeros((10, 10, 3), dtype=np.uint8))
+
+
+def test_surface_preview_filters_worn_and_splits_blinking_gaze(
+    editable_surface: tuple[SurfaceTrackingPlugin, TrackedSurface],
+    qapp: "MockNeonPlayerApp",
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tracker_plugin, surface = editable_surface
+    recording = qapp.recording
+    assert recording is not None
+    monkeypatch.setattr(
+        type(recording), "scene", property(lambda _self: _MockSurfaceScene())
+    )
+    monkeypatch.setattr(
+        type(recording), "blinks", property(lambda _self: MockBlinks([25], [35]))
+    )
+    monkeypatch.setattr(tracker_plugin, "get_scene_idx_for_time", lambda *_a: 0)
+    monkeypatch.setattr(
+        tracker_plugin,
+        "camera",
+        SimpleNamespace(
+            undistort_image=lambda image: image,
+            undistort_points=lambda points: np.asarray(points, dtype=np.float64),
+        ),
+    )
+    monkeypatch.setattr(
+        marker_mapper_utils, "crop_image", lambda image, *_a, **_k: image
+    )
+    monkeypatch.setattr(
+        surface, "image_points_to_surface", lambda points: np.asarray(points) / 1000
+    )
+
+    gaze_plugin = GazeDataPlugin()
+    gaze_plugin.worn_data = mock_worn_timeseries(  # type: ignore[assignment]
+        np.array([10, 20, 30]), worn=np.array([255.0, 0.0, 255.0])
+    )
+    gaze_plugin._worn_times_sorted = True
+    monkeypatch.setattr(
+        gaze_plugin,
+        "get_gazes_for_scene",
+        lambda _idx: mock_gaze_timeseries([10, 20, 30], [100, 200, 300], [0, 0, 0]),
+    )
+    monkeypatch.setitem(qapp.plugins_by_class, "GazeDataPlugin", gaze_plugin)
+    monkeypatch.setitem(qapp.plugins_by_class, "BlinksPlugin", BlinksPlugin())
+
+    viz = CircleViz()
+    viz.aggregation = Aggregation.Raw
+    calls: list[tuple[list[float], bool]] = []
+    monkeypatch.setattr(
+        viz,
+        "render",
+        lambda _painter, gazes, during_blink=False: calls.append(
+            (gazes[:, 0].tolist(), during_blink)
+        ),
+    )
+    surface.preview_options.visualizations = [viz]
+    surface.preview_options.render_size = (10, 10)
+
+    image = QImage(10, 10, QImage.Format.Format_ARGB32)
+    painter = QPainter(image)
+    try:
+        surface.render(painter, 0)
+    finally:
+        painter.end()
+
+    # The not-worn sample at t=20 is hidden; the sample at t=30 is in a blink.
+    assert calls == [([3.0], True), ([1.0], False)]

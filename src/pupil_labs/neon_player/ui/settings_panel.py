@@ -5,19 +5,18 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
-    QMenu,
     QScrollArea,
     QToolButton,
     QVBoxLayout,
     QWidget,
-    QWidgetAction,
 )
 from qt_property_widgets.expander import Expander, ExpanderList
-from qt_property_widgets.widgets import PropertyForm, PropertyWidget
+from qt_property_widgets.widgets import PropertyForm
 
 from pupil_labs import neon_player
 from pupil_labs.neon_player import Plugin
 from pupil_labs.neon_player.ui import ListPropertyAppenderAction
+from pupil_labs.neon_player.ui.plugin_selector import PluginSelectorMenu
 
 
 class RecordingInfoWidget(QWidget):
@@ -73,32 +72,15 @@ class PluginManagerWidget(QWidget):
         self.button.setText("Add/Remove")
         self.button.setObjectName("PluginManagerHeaderAction")
         layout.addWidget(self.button)
-        self.button.clicked.connect(self.show_dialog)
+        self.button.clicked.connect(self.show_plugin_selector)
         self.button.setCursor(Qt.CursorShape.PointingHandCursor)
 
-        self.dialog = None
+    def show_plugin_selector(self) -> None:
+        menu = PluginSelectorMenu(self.button)
 
-    def show_dialog(self) -> None:
-        app = neon_player.instance()
-        settings = app.recording_settings
-        assert settings is not None, "Recording settings are required to manage plugins"
-        form = PropertyWidget.from_property("enabled_plugins", settings)
-        assert form is not None, "Enabled plugins must have a property form"
-        layout = form.layout()
-        assert layout is not None, "Plugin manager form must have a layout"
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(5)
-
-        menu = QMenu(self.button)
-        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-
-        action = QWidgetAction(menu)
-        action.setDefaultWidget(form)
-        menu.addAction(action)
-
-        # Align the right sides of the menu (i.e., checkboxes) and button
+        # Right-align the menu's edge with the button's edge
         bottom_right_corner = self.button.mapToGlobal(self.button.rect().bottomRight())
-        menu_width_offset = QPoint(menu.sizeHint().width() - 10, 0)
+        menu_width_offset = QPoint(menu.sizeHint().width(), 0)
         menu.exec(bottom_right_corner - menu_width_offset)
 
 
@@ -143,6 +125,10 @@ class SettingsPanel(QScrollArea):
             self.content_layout.removeWidget(self.plugins_form)
             self.plugins_form.deleteLater()
             self.plugins_form = None
+
+    def open_plugin_selector(self) -> None:
+        if self.plugins_form is not None:
+            self.plugins_form.show_plugin_selector()
 
     def add_plugin_settings(self, instance: Plugin) -> None:
         app = neon_player.instance()

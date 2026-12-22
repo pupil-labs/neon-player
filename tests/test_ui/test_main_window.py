@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pytest
 from PySide6.QtCore import Qt, QThread
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QLabel, QMainWindow, QMenu
 from pytestqt.qtbot import QtBot
 
@@ -196,3 +197,16 @@ def test_recording_tools_require_a_recording(qtbot: QtBot) -> None:
     assert all(action.isEnabled() for action in actions)
     window.on_recording_closed()
     assert all(not action.isEnabled() for action in actions)
+
+
+def test_plugin_selector_shortcut_registered_in_tools_menu(
+    qtbot: QtBot,
+) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    action = window.get_action("&Tools/&Plugins")
+    assert action.shortcut() == QKeySequence("Ctrl+P")
+    assert not action.isEnabled()
+
+    shortcuts = window.shortcut_manager.collect_shortcuts([])
+    assert shortcuts["Tools"]["Plugins"].keys == [QKeySequence("Ctrl+P")]

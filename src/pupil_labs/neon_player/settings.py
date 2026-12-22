@@ -9,18 +9,9 @@ from qt_property_widgets.utilities import PersistentPropertiesMixin, property_pa
 
 from pupil_labs import neon_player
 from pupil_labs.neon_player import GlobalPluginProperties, Plugin
+from pupil_labs.neon_player.ui.plugin_selector import PluginSelectorWidget
 
 logger = logging.getLogger(__name__)
-
-
-def plugin_label_lookup(cls_name: str) -> str:
-    try:
-        cls = Plugin.get_class_by_name(cls_name)
-        return cls.get_label()
-    except ValueError:
-        pass
-
-    return f"{cls_name} (missing?)"
 
 
 class GeneralSettings(PersistentPropertiesMixin, QObject):
@@ -39,11 +30,12 @@ class GeneralSettings(PersistentPropertiesMixin, QObject):
         self._default_plugins = dict.fromkeys(plugin_names, False)
         self._default_plugins.update(
             {
-                "GazeDataPlugin": True,
                 "AudioPlugin": True,
-                "SceneRendererPlugin": True,
+                "BlinksPlugin": True,
+                "GazeDataPlugin": True,
                 "EventsPlugin": True,
                 "ExportAllPlugin": True,
+                "SceneRendererPlugin": True,
             }
         )
 
@@ -149,7 +141,7 @@ class RecordingSettings(PersistentPropertiesMixin, QObject):
         self.changed.emit()
 
     @property
-    @property_params(label_lookup=plugin_label_lookup)
+    @property_params(widget=PluginSelectorWidget)  # type: ignore[arg-type]
     def enabled_plugins(self) -> dict[str, bool]:
         for cls in Plugin.known_classes:
             if cls.__name__ not in self._enabled_plugins:

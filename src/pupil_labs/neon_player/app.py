@@ -106,6 +106,11 @@ class NeonPlayerApp(QApplication):
     recording_unloaded: Signal = Signal()
     """Emitted after the currently opened recording is closed."""
 
+    plugins_toggled: Signal = Signal()
+    """Emitted after a request to enable or disable a plugin is processed.
+
+    Use `plugins_by_class` to check which plugins are currently enabled."""
+
     def __init__(self, argv: list[str]) -> None:
         self._initializing = True
         super().__init__(argv)
@@ -462,6 +467,7 @@ class NeonPlayerApp(QApplication):
 
         self.plugins = list(self.plugins_by_class.values())
         self.plugins.sort(key=lambda p: p.render_layer)
+        self.plugins_toggled.emit()
 
         self.main_window.video_widget.update()
 

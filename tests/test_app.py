@@ -15,6 +15,7 @@ from pupil_labs.neon_player import Plugin, action
 from pupil_labs.neon_player import app as app_module
 from pupil_labs.neon_player.app import NeonPlayerApp
 from pupil_labs.neon_player.job_manager import JobManager
+from pupil_labs.neon_player.plugins.blinks import BlinksPlugin
 from pupil_labs.neon_player.settings import GeneralSettings, RecordingSettings
 from tests.mocks import mock_scene_timeseries
 
@@ -322,3 +323,22 @@ def test_global_cache_without_recording(
     path = ExamplePlugin().get_global_cache_path()
     assert path == tmp_path / "Pupil Labs" / "Neon Player" / "cache" / "ExamplePlugin"
     assert not path.exists()
+
+
+def test_toggle_plugin_emits_plugins_toggled_after_plugins_change(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert isinstance(qapp, NeonPlayerApp)
+    monkeypatch.setattr(qapp, "recording", None)
+    monkeypatch.setattr(qapp, "recording_settings", None)
+    monkeypatch.setattr(qapp, "plugins_by_class", {})
+    monkeypatch.setattr(qapp, "main_window", Mock(), raising=False)
+    seen: list[bool] = []
+    qapp.plugins_toggled.connect(
+        lambda: seen.append("BlinksPlugin" in qapp.plugins_by_class)
+    )
+
+    qapp.toggle_plugin(BlinksPlugin, True)
+    qapp.toggle_plugin(BlinksPlugin, False)
+
+    assert seen == [True, False]
