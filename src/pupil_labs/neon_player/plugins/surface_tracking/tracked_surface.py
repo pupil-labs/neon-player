@@ -31,6 +31,8 @@ from pupil_labs.neon_player.plugins.gaze import (
     GazeDataPlugin,
     GazeVisualization,
     apply_offset,
+    get_blink_flags,
+    render_gaze_visualizations,
 )
 from pupil_labs.neon_player.plugins.surface_tracking import surface_tracking
 from pupil_labs.neon_player.utilities import qimage_from_frame
@@ -701,16 +703,15 @@ class TrackedSurface(PersistentPropertiesMixin, QObject):
         scene_frame = recording.scene[scene_idx]
         camera = self.tracker_plugin.camera
         undistorted_image = camera.undistort_image(scene_frame.bgr)
+        surface_render_width, surface_render_height = self.preview_options.render_size
         surface_image = utils.crop_image(  # type: ignore[no-untyped-call]
             undistorted_image,
             self.location[1],
-            width=self.preview_options.render_size[0],
+            width=surface_render_width,
             height=None,
         )
 
-        surface_image = surface_image[
-            : self.preview_options.render_size[1], : self.preview_options.render_size[0]
-        ]
+        surface_image = surface_image[:surface_render_height, :surface_render_width]
         painter.drawImage(0, 0, qimage_from_frame(surface_image))
 
         gaze_plugin = Plugin.get_instance_by_name("GazeDataPlugin")
@@ -720,44 +721,31 @@ class TrackedSurface(PersistentPropertiesMixin, QObject):
             )
             return
 
-        scene_gazes = gaze_plugin.get_gazes_for_scene(scene_idx).point
+        gaze_samples = gaze_plugin.get_gazes_for_scene(scene_idx)
         gazes = (
-            camera.undistort_points(scene_gazes)
-            if len(scene_gazes) > 0
-            else scene_gazes
+            camera.undistort_points(gaze_samples.point)
+            if len(gaze_samples) > 0
+            else gaze_samples.point
         )
+        offset_gazes = apply_offset(recording, gazes, gaze_plugin.offset)
 
         mapped_gazes = self.image_points_to_surface(gazes)
-        mapped_gazes[:, 0] *= self.preview_options.render_size[0]
-        mapped_gazes[:, 1] *= self.preview_options.render_size[1]
+        mapped_gazes *= np.array(self.preview_options.render_size)
 
-        offset_gazes = None
+        mapped_offset_gazes = self.image_points_to_surface(offset_gazes)
+        mapped_offset_gazes *= np.array(self.preview_options.render_size)
 
-        aggregations = {}
-        offset_aggregations = {}
-        for viz in self.preview_options.visualizations:
-            if viz.use_offset:
-                if offset_gazes is None:
-                    offset_gazes = gazes + np.array(
-                        [
-                            gaze_plugin.offset_x * scene_frame.width,
-                            gaze_plugin.offset_y * scene_frame.height,
-                        ]
-                    )
-                    mapped_offset_gazes = self.image_points_to_surface(offset_gazes)
-                    mapped_offset_gazes[:, 0] *= self.preview_options.render_size[0]
-                    mapped_offset_gazes[:, 1] *= self.preview_options.render_size[1]
+        worns = gaze_plugin.get_worns(gaze_samples, time_in_recording)
+        blink_flags = get_blink_flags(recording, gaze_samples.time)
 
-                if viz._aggregation not in offset_aggregations:
-                    offset_aggregations[viz._aggregation] = viz._aggregation.apply(
-                        mapped_offset_gazes
-                    )
-
-            elif viz._aggregation not in aggregations:
-                aggregations[viz._aggregation] = viz._aggregation.apply(mapped_gazes)
-
-            aggregation_dict = offset_aggregations if viz.use_offset else aggregations
-            viz.render(painter, aggregation_dict[viz._aggregation])
+        render_gaze_visualizations(
+            painter,
+            self.preview_options.visualizations,
+            mapped_gazes,
+            mapped_offset_gazes,
+            worns,
+            blink_flags,
+        )
 
     @action
     @action_params(

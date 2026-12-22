@@ -131,7 +131,7 @@ class GazeDataPlugin(neon_player.Plugin):
             self.get_timeline().remove_timeline_plot("Worn")
             self.worn_data = None
 
-    def render(self, painter: QPainter, time_in_recording: int) -> None:  # noqa: C901
+    def render(self, painter: QPainter, time_in_recording: int) -> None:
         recording = self.recording
         if not recording:
             return
@@ -143,70 +143,12 @@ class GazeDataPlugin(neon_player.Plugin):
         samples = self.get_gazes_for_scene(scene_idx)
         gazes = samples.point
         offset_gazes = apply_offset(recording, gazes, self.offset)
+        worns = self.get_worns(samples, time_in_recording)
+        blink_flags = get_blink_flags(recording, samples.time)
 
-        try:
-            if self.worn_data is None:
-                raise ValueError("No worn data available")
-
-            # TODO(type-checking): Neon Recording mistypes its timestamp arrays.
-            worns: npt.NDArray[np.float64 | np.int64] = self.worn_data.sample(
-                samples.time  # type: ignore[arg-type]
-            ).worn
-        except Exception:  # noqa: BLE001
-            if self.worn_data is not None and len(samples) > 0:
-                logger.debug(
-                    f"No matching worn data for {time_in_recording}, assuming "
-                    f"that the headset was worn"
-                )
-
-            worns = np.array([255])
-
-        blink_flags = _get_blink_flags(recording, samples.time)
-
-        aggregations: dict[Aggregation, npt.NDArray[np.float32 | np.float64]] = {}
-        offset_aggregations: dict[
-            Aggregation, npt.NDArray[np.float32 | np.float64]
-        ] = {}
-        worn_aggregations: dict[Aggregation, npt.NDArray[np.float64 | np.int64]] = {}
-        blink_aggregations: dict[Aggregation, npt.NDArray[np.bool_]] = {}
-        for viz in self._visualizations:
-            if viz._aggregation not in aggregations:
-                aggregations[viz._aggregation] = viz._aggregation.apply(gazes)
-                offset_aggregations[viz._aggregation] = viz._aggregation.apply(
-                    offset_gazes
-                )
-                worn_aggregations[viz._aggregation] = viz._aggregation.apply(worns)
-                if blink_flags is not None:
-                    blink_aggregations[viz._aggregation] = (
-                        viz._aggregation.apply(blink_flags) >= 0.5
-                    )
-
-            aggregation_dict = offset_aggregations if viz.use_offset else aggregations
-            if len(aggregation_dict[viz._aggregation]) == 0:
-                continue
-
-            renderable_mask = np.array(
-                [False] * len(aggregation_dict[viz._aggregation])
-            )
-            if viz.show_when_worn:
-                mask = worn_aggregations[viz._aggregation] >= 128
-                renderable_mask = renderable_mask | mask
-
-            if viz.show_when_not_worn:
-                mask = worn_aggregations[viz._aggregation] < 128
-                renderable_mask = renderable_mask | mask
-
-            blinking = (
-                blink_aggregations[viz._aggregation][renderable_mask]
-                if viz._aggregation in blink_aggregations
-                else None
-            )
-            _render_gaze_viz(
-                viz,
-                painter,
-                aggregation_dict[viz._aggregation][renderable_mask],
-                blinking,
-            )
+        render_gaze_visualizations(
+            painter, self._visualizations, gazes, offset_gazes, worns, blink_flags
+        )
 
     def get_gazes_for_scene(self, scene_idx: int = -1) -> GazeArray:
         recording = self.recording
@@ -228,6 +170,28 @@ class GazeDataPlugin(neon_player.Plugin):
 
         # TODO(type-checking): Neon Recording leaves Timeseries.data untyped.
         return recording.gaze[time_mask]  # type: ignore[no-any-return]
+
+    def get_worns(
+        self, samples: GazeArray, time_in_recording: int
+    ) -> npt.NDArray[np.float64 | np.int64]:
+        try:
+            if self.worn_data is None:
+                raise ValueError("No worn data available")
+
+            # TODO(type-checking): Neon Recording mistypes its timestamp arrays.
+            worns: npt.NDArray[np.float64 | np.int64] = self.worn_data.sample(
+                samples.time  # type: ignore[arg-type]
+            ).worn
+        except Exception:  # noqa: BLE001
+            if self.worn_data is not None and len(samples) > 0:
+                logger.debug(
+                    f"No matching worn data for {time_in_recording}, assuming "
+                    f"that the headset was worn"
+                )
+
+            worns = np.array([255])
+
+        return worns
 
     @action
     @action_params(compact=True, icon=QIcon(str(neon_player.asset_path("export.svg"))))
@@ -320,6 +284,7 @@ class GazeVisualization(PersistentPropertiesMixin, QObject):
         self,
         painter: QPainter,
         gazes: npt.NDArray[np.float32 | np.float64],
+        during_blink: bool | None = None,
     ) -> None:
         raise NotImplementedError("Subclasses must implement this method")
 
@@ -407,11 +372,19 @@ class CircleViz(GazeVisualization):
         self._applied_stroke_width = 2 * self._applied_radius
 
     def render(
-        self, painter: QPainter, gazes: npt.NDArray[np.float32 | np.float64]
+        self,
+        painter: QPainter,
+        gazes: npt.NDArray[np.float32 | np.float64],
+        during_blink: bool | None = None,
     ) -> None:
+        if not gazes.size:
+            return
+
+        render_color = self.blink_color if during_blink else self.color
+
         pen = painter.pen()
         pen.setWidthF(self._applied_stroke_width)
-        pen.setColor(self._color)
+        pen.setColor(render_color)
         painter.setPen(pen)
 
         for gaze in gazes:
@@ -428,6 +401,7 @@ class CircleViz(GazeVisualization):
 
     @property
     @property_params(
+        label="Color during blinks",
         visibility_source="_blinks_plugin_enabled",
         visibility_changed_signal="blink_visibility_changed",  # type: ignore[arg-type]
     )
@@ -475,12 +449,18 @@ class CrosshairViz(GazeVisualization):
         self,
         painter: QPainter,
         gazes: npt.NDArray[np.float32 | np.float64],
+        during_blink: bool | None = None,
     ) -> None:
+        if not gazes.size:
+            return
+
+        render_color = self.blink_color if during_blink else self.color
+
         brush = painter.brush()
         pen = painter.pen()
         pen.setColor("#00000000")
         painter.setPen(pen)
-        painter.setBrush(self._color)
+        painter.setBrush(render_color)
 
         if self._draw_dot:
             for gaze in gazes:
@@ -491,7 +471,7 @@ class CrosshairViz(GazeVisualization):
                 )
 
         pen.setWidth(self._stroke_width)
-        pen.setColor(self._color)
+        pen.setColor(render_color)
         painter.setPen(pen)
 
         for gaze in gazes:
@@ -530,6 +510,7 @@ class CrosshairViz(GazeVisualization):
 
     @property
     @property_params(
+        label="Color during blinks",
         visibility_source="_blinks_plugin_enabled",
         visibility_changed_signal="blink_visibility_changed",  # type: ignore[arg-type]
     )
@@ -576,69 +557,98 @@ class CrosshairViz(GazeVisualization):
         self._draw_dot = value
 
 
-def _get_blink_flags(
+def get_blink_flags(
     recording: NeonRecording, timestamps: npt.NDArray[np.int64]
-) -> npt.NDArray[np.float64] | None:
+) -> npt.NDArray[np.bool_] | None:
     if (
         len(timestamps) == 0
         or neon_player.Plugin.get_instance_by_name("BlinksPlugin") is None
     ):
         return None
+
     try:
         blinks = recording.blinks
         if len(blinks) == 0:
             return None
-        return (
-            find_ranged_index(timestamps, blinks.start_time, blinks.stop_time) >= 0
-        ).astype(np.float64)
+        return find_ranged_index(timestamps, blinks.start_time, blinks.stop_time) >= 0
+
     except Exception:
         logger.debug("Failed to match blinks for gaze rendering", exc_info=True)
         return None
 
 
-def _render_gaze_viz(
-    viz: GazeVisualization,
+def render_gaze_visualizations(
     painter: QPainter,
-    points: npt.NDArray[np.float32 | np.float64],
-    blinking: npt.NDArray[np.bool_] | None = None,
+    visualizations: list[GazeVisualization],
+    gazes: npt.NDArray[np.float32 | np.float64],
+    offset_gazes: npt.NDArray[np.float32 | np.float64],
+    worns: npt.NDArray[np.float64 | np.int64],
+    blink_flags: npt.NDArray[np.bool_] | None,
 ) -> None:
-    if blinking is None or not np.any(blinking):
-        viz.render(painter, points)
-        return
+    """
+    Renders gaze visualizations on the provided painter, taking into account
+    the gaze offset, worn/not worn state, and blinks.
 
-    if np.any(~blinking):
-        viz.render(painter, points[~blinking])
+    Coordinate systems of gaze points and the painter should match. Surface crop
+    view uses this function as well.
+    """
 
-    color = getattr(viz, "color", None)
-    if isinstance(color, QColor):
-        custom_blink = getattr(viz, "blink_color", None)
-        if isinstance(custom_blink, QColor):
-            blink_color = QColor(custom_blink)
-        else:
-            blink_color = QColor(BLINK_GAZE_COLOR)
-            blink_color.setAlpha(color.alpha())
-        viz.color = blink_color  # type: ignore[attr-defined]
-        try:
-            viz.render(painter, points[blinking])
-        finally:
-            viz.color = color  # type: ignore[attr-defined]
-    else:
-        viz.render(painter, points[blinking])
+    aggregations: dict[Aggregation, npt.NDArray[np.float32 | np.float64]] = {}
+    offset_aggregations: dict[Aggregation, npt.NDArray[np.float32 | np.float64]] = {}
+    worn_aggregations: dict[Aggregation, npt.NDArray[np.float64 | np.int64]] = {}
+    blink_aggregations: dict[Aggregation, npt.NDArray[np.bool_]] = {}
+
+    for viz in visualizations:
+        if viz._aggregation not in aggregations:
+            aggregations[viz._aggregation] = viz._aggregation.apply(gazes)
+            offset_aggregations[viz._aggregation] = viz._aggregation.apply(offset_gazes)
+            worn_aggregations[viz._aggregation] = viz._aggregation.apply(worns)
+            if blink_flags is not None:
+                blink_aggregations[viz._aggregation] = (
+                    viz._aggregation.apply(blink_flags) >= 0.5
+                )
+
+        aggregation_dict = offset_aggregations if viz.use_offset else aggregations
+        if len(aggregation_dict[viz._aggregation]) == 0:
+            continue
+
+        renderable_mask = np.array([False] * len(aggregation_dict[viz._aggregation]))
+        if viz.show_when_worn:
+            mask = worn_aggregations[viz._aggregation] >= 128
+            renderable_mask = renderable_mask | mask
+
+        if viz.show_when_not_worn:
+            mask = worn_aggregations[viz._aggregation] < 128
+            renderable_mask = renderable_mask | mask
+
+        blinking = (
+            blink_aggregations[viz._aggregation][renderable_mask]
+            if viz._aggregation in blink_aggregations
+            else None
+        )
+
+        render_gazes = aggregation_dict[viz._aggregation][renderable_mask]
+        if blinking is None:
+            viz.render(painter, render_gazes)
+            continue
+
+        viz.render(painter, render_gazes[blinking], during_blink=True)
+        viz.render(painter, render_gazes[~blinking])
 
 
 def apply_offset(
     recording: NeonRecording,
     gazes: npt.NDArray[np.float32 | np.float64],
     offset: tuple[float, float],
-) -> npt.NDArray[np.float32 | np.float64]:
+) -> npt.NDArray[np.float64]:
     width = recording.scene.width
     height = recording.scene.height
     if width is None or height is None:
-        return gazes
+        return gazes.astype(np.float64)
 
     offset_x, offset_y = offset
-    offset_pixels = np.array([offset_x * width, offset_y * height])
-    return np.asarray(gazes + offset_pixels)
+    offset_pixels = np.array([offset_x * width, offset_y * height]).astype(np.float64)
+    return gazes.astype(np.float64) + offset_pixels
 
 
 def _prepare_gaze_export(
