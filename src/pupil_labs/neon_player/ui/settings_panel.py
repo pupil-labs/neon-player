@@ -71,14 +71,15 @@ _PLUGIN_SELECTOR_QSS = """
     QLineEdit#PluginFilterInput {
         height: 26px;
         border-radius: 5px;
-        border: 1px solid #555;
-        background-color: #111;
+        border: 1px solid #4a5054;
+        background-color: #262b2d;
         color: #fff;
         padding: 0 8px;
         font-size: 10.5pt;
     }
     QLineEdit#PluginFilterInput:focus {
         border-color: #6d7be0;
+        background-color: #2b3033;
     }
     QListWidget#PluginSelectorList {
         background: transparent;
