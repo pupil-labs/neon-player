@@ -1,23 +1,21 @@
-from PySide6.QtWidgets import QGridLayout, QLabel, QLineEdit, QScrollArea
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence
+from PySide6.QtWidgets import QLineEdit, QListWidget
 from pytestqt.qtbot import QtBot
-from qt_property_widgets.widgets import BoolWidget, FlagsWidget
 
+from pupil_labs.neon_player.plugins.gaze import GazeDataPlugin
 from pupil_labs.neon_player.settings import RecordingSettings
+from pupil_labs.neon_player.ui.main_window import MainWindow
 from pupil_labs.neon_player.ui.settings_panel import PluginManagerWidget
 from tests.conftest import MockNeonPlayerApp
 
 
-def _visible_labels(form: FlagsWidget) -> list[str]:
-    layout = form.layout()
-    assert isinstance(layout, QGridLayout)
-    labels: list[str] = []
-    for row in range(layout.rowCount()):
-        item = layout.itemAtPosition(row, 0)
-        if item is not None:
-            widget = item.widget()
-            if isinstance(widget, QLabel) and not widget.isHidden():
-                labels.append(widget.text())
-    return labels
+def _visible_keys(list_widget: QListWidget) -> list[str]:
+    return [
+        str(list_widget.item(i).data(Qt.ItemDataRole.UserRole))
+        for i in range(list_widget.count())
+        if not list_widget.item(i).isHidden()
+    ]
 
 
 def test_plugin_selector_scrolls_when_many_plugins_installed(
@@ -31,17 +29,14 @@ def test_plugin_selector_scrolls_when_many_plugins_installed(
     manager = PluginManagerWidget()
     qtbot.addWidget(manager)
     menu = manager._create_plugin_menu()
-    qtbot.addWidget(menu)
 
-    scroll = menu.findChild(QScrollArea, "PluginSelectorScrollArea")
-    assert scroll is not None
-    assert scroll.height() <= PluginManagerWidget.MAX_LIST_HEIGHT
-    form = scroll.findChild(FlagsWidget)
-    assert form is not None
-    assert form.sizeHint().height() > scroll.height()
+    list_widget = menu.findChild(QListWidget, "PluginSelectorList")
+    assert list_widget is not None
+    assert list_widget.height() <= PluginManagerWidget.MAX_LIST_HEIGHT
+    assert list_widget.count() >= 30
 
 
-def test_plugin_selector_filter_and_toggle_preserves_filter(
+def test_plugin_selector_filter_keyboard_and_click_toggle(
     qapp: MockNeonPlayerApp,
     qtbot: QtBot,
 ) -> None:
@@ -56,40 +51,78 @@ def test_plugin_selector_filter_and_toggle_preserves_filter(
     manager = PluginManagerWidget()
     qtbot.addWidget(manager)
     menu = manager._create_plugin_menu()
-    qtbot.addWidget(menu)
 
     search = menu.findChild(QLineEdit, "PluginFilterInput")
-    form = menu.findChild(FlagsWidget)
+    list_widget = menu.findChild(QListWidget, "PluginSelectorList")
     assert search is not None
-    assert form is not None
+    assert list_widget is not None
 
+    # Filter selects first visible match automatically; Enter toggles it.
     search.setText("beta")
-    visible = _visible_labels(form)
-    assert len(visible) == 1
-    assert "BetaPlugin" in visible[0]
-
-    # Toggling a checkbox rebuilds FlagsWidget rows; the filter must stay applied.
-    layout = form.layout()
-    assert isinstance(layout, QGridLayout)
-    toggles = [
-        layout.itemAtPosition(r, 1).widget()
-        for r in range(layout.rowCount())
-        if layout.itemAtPosition(r, 1) is not None
-        and not layout.itemAtPosition(r, 1).widget().isHidden()
-    ]
-    assert len(toggles) == 1
-    assert isinstance(toggles[0], BoolWidget)
-    toggles[0].value = True
+    assert _visible_keys(list_widget) == ["BetaPlugin"]
+    qtbot.keyClick(search, Qt.Key.Key_Return)
     assert settings.enabled_plugins["BetaPlugin"] is True
-    visible_after = _visible_labels(form)
-    assert len(visible_after) == 1
-    assert "BetaPlugin" in visible_after[0]
+    assert _visible_keys(list_widget) == ["BetaPlugin"]
 
-    # Non-matching query hides the form and shows empty state.
+    # Escape clears active filter instead of closing immediately.
+    qtbot.keyClick(search, Qt.Key.Key_Escape)
+    assert search.text() == ""
+    assert len(_visible_keys(list_widget)) >= 3
+
+    # Down arrow navigates visible rows and Enter toggles the newly selected row.
+    first_key = str(list_widget.currentItem().data(Qt.ItemDataRole.UserRole))
+    qtbot.keyClick(search, Qt.Key.Key_Down)
+    second_item = list_widget.currentItem()
+    second_key = str(second_item.data(Qt.ItemDataRole.UserRole))
+    assert second_key != first_key
+    before = settings.enabled_plugins[second_key]
+    qtbot.keyClick(search, Qt.Key.Key_Return)
+    assert settings.enabled_plugins[second_key] is (not before)
+
+    # Clicking an item toggles it as well.
+    list_widget.itemClicked.emit(second_item)
+    assert settings.enabled_plugins[second_key] is before
+
+    # Non-matching query hides the list.
     search.setText("zzzz-no-match")
-    assert form.isHidden()
+    assert list_widget.isHidden()
 
-    # Clearing query restores all rows.
-    search.clear()
-    assert not form.isHidden()
-    assert len(_visible_labels(form)) >= 3
+
+def test_plugin_selector_distinguishes_builtin_and_external_plugins(
+    qapp: MockNeonPlayerApp,
+    qtbot: QtBot,
+) -> None:
+    settings = RecordingSettings()
+    settings._enabled_plugins = {
+        GazeDataPlugin.__name__: True,
+        "ExternalDemoPlugin": False,
+    }
+    qapp.recording_settings = settings
+
+    manager = PluginManagerWidget()
+    qtbot.addWidget(manager)
+    menu = manager._create_plugin_menu()
+
+    list_widget = menu.findChild(QListWidget, "PluginSelectorList")
+    assert list_widget is not None
+    rows = {
+        str(list_widget.item(i).data(Qt.ItemDataRole.UserRole)): list_widget.item(i)
+        for i in range(list_widget.count())
+    }
+    builtin_widget = list_widget.itemWidget(rows[GazeDataPlugin.__name__])
+    external_widget = list_widget.itemWidget(rows["ExternalDemoPlugin"])
+    assert builtin_widget.property("pluginBuiltin") is True
+    assert external_widget.property("pluginBuiltin") is False
+
+
+def test_plugin_selector_shortcut_registered_in_tools_menu(
+    qtbot: QtBot,
+) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    action = window.get_action("&Tools/&Plugins")
+    assert action.shortcut() == QKeySequence("Ctrl+P")
+    assert not action.isEnabled()
+
+    shortcuts = window.shortcut_manager.collect_shortcuts([])
+    assert shortcuts["Tools"]["Plugins"].keys == [QKeySequence("Ctrl+P")]

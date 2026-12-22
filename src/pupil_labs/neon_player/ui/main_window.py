@@ -560,6 +560,9 @@ class MainWindow(QMainWindow):
         self.register_action("&File/&Quit", "Ctrl+q", self.on_quit_action)
 
         self.register_action("&Tools/&Console", "Ctrl+Alt+c", self.console_window.show)
+        plugins_action = self.register_action(
+            "&Tools/&Plugins", "Ctrl+P", self.open_plugin_selector
+        )
         reset_docks_action = self.register_action(
             "&Tools/&Reset docks", None, self.reset_docks
         )
@@ -613,6 +616,7 @@ class MainWindow(QMainWindow):
         )
         self.recording_actions = [
             *self.playback_actions,
+            plugins_action,
             reset_docks_action,
             reset_view_action,
             browse_recording_action,
@@ -640,6 +644,10 @@ class MainWindow(QMainWindow):
             neon_player.instance().plugins
         )
         ShortcutsDialog(shortcuts, self).open()
+
+    def open_plugin_selector(self) -> None:
+        if self.settings_panel.plugins_form is not None:
+            self.settings_panel.plugins_form.show_dialog()
 
     def reset_docks(self) -> None:
         docks_and_areas = {
