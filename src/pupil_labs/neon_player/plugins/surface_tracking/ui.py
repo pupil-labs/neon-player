@@ -214,6 +214,7 @@ class SurfaceViewWidget(VideoRenderWidget):
         self.surface = surface
         self.surface.changed.connect(self.refit_rect)
         self.surface.surface_location_changed.connect(self.update)
+        neon_player.instance().plugins_toggled.connect(self.update)
 
         self.tracker_plugin = surface.tracker_plugin
 
