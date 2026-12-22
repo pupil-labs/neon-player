@@ -1,4 +1,3 @@
-import contextlib
 import enum
 import logging
 import typing as T
@@ -33,6 +32,18 @@ from pupil_labs.neon_player.utilities import (
 logger = logging.getLogger(__name__)
 
 BLINK_GAZE_COLOR = "#B3B2B8"
+BLINK_GAZE_ALPHA = 128
+
+
+def default_blink_color() -> QColor:
+    color = QColor(BLINK_GAZE_COLOR)
+    color.setAlpha(BLINK_GAZE_ALPHA)
+    return color
+
+
+def blinks_plugin_enabled() -> bool:
+    app = neon_player.instance(required=False)
+    return app is not None and "BlinksPlugin" in app.plugins_by_class
 
 
 class Aggregation(enum.Enum):
@@ -83,18 +94,9 @@ class GazeDataPlugin(neon_player.Plugin):
 
         self.header_action = ListPropertyAppenderAction("visualizations", "+ Add viz")
 
-    def _notify_blink_visibility(self) -> None:
-        for viz in self._visualizations:
-            viz.blink_visibility_changed.emit()
-
     def on_recording_loaded(self, recording: NeonRecording) -> None:
         for viz in self._visualizations:
             viz.on_recording_loaded(recording)
-
-        settings = self.app.recording_settings
-        if settings is not None:
-            settings.plugins_changed.connect(self._notify_blink_visibility)
-        self._notify_blink_visibility()
 
         try:
             self.worn_data = recording.worn
@@ -123,10 +125,6 @@ class GazeDataPlugin(neon_player.Plugin):
             )
 
     def on_disabled(self) -> None:
-        settings = self.app.recording_settings
-        if settings is not None:
-            with contextlib.suppress(RuntimeError, TypeError):
-                settings.plugins_changed.disconnect(self._notify_blink_visibility)
         if self.worn_data:
             self.get_timeline().remove_timeline_plot("Worn")
             self.worn_data = None
@@ -275,16 +273,19 @@ class GazeVisualization(PersistentPropertiesMixin, QObject):
 
         self.recording: NeonRecording | None = None
 
+        app = neon_player.instance(required=False)
+        if app is not None:
+            app.plugins_toggled.connect(self.blink_visibility_changed)
+
     @staticmethod
     def _blinks_plugin_enabled() -> bool:
-        app = neon_player.instance(required=False)
-        return app is not None and "BlinksPlugin" in app.plugins_by_class
+        return blinks_plugin_enabled()
 
     def render(
         self,
         painter: QPainter,
         gazes: npt.NDArray[np.float32 | np.float64],
-        during_blink: bool | None = None,
+        during_blink: bool = False,
     ) -> None:
         raise NotImplementedError("Subclasses must implement this method")
 
@@ -349,7 +350,7 @@ class CircleViz(GazeVisualization):
     def __init__(self) -> None:
         super().__init__()
         self._color = QColor(255, 0, 0, 128)
-        self._blink_color = QColor(179, 178, 184, 128)
+        self._blink_color = default_blink_color()
         self._radius = 30
         self._stroke_width = 10
         self._applied_radius: float = self._radius
@@ -375,7 +376,7 @@ class CircleViz(GazeVisualization):
         self,
         painter: QPainter,
         gazes: npt.NDArray[np.float32 | np.float64],
-        during_blink: bool | None = None,
+        during_blink: bool = False,
     ) -> None:
         if not gazes.size:
             return
@@ -439,7 +440,7 @@ class CrosshairViz(GazeVisualization):
     def __init__(self) -> None:
         super().__init__()
         self._color = QColor(0, 255, 0, 128)
-        self._blink_color = QColor(179, 178, 184, 128)
+        self._blink_color = default_blink_color()
         self._size = 40
         self._gap_size = 20
         self._stroke_width = 5
@@ -449,7 +450,7 @@ class CrosshairViz(GazeVisualization):
         self,
         painter: QPainter,
         gazes: npt.NDArray[np.float32 | np.float64],
-        during_blink: bool | None = None,
+        during_blink: bool = False,
     ) -> None:
         if not gazes.size:
             return
@@ -560,10 +561,7 @@ class CrosshairViz(GazeVisualization):
 def get_blink_flags(
     recording: NeonRecording, timestamps: npt.NDArray[np.int64]
 ) -> npt.NDArray[np.bool_] | None:
-    if (
-        len(timestamps) == 0
-        or neon_player.Plugin.get_instance_by_name("BlinksPlugin") is None
-    ):
+    if len(timestamps) == 0 or not blinks_plugin_enabled():
         return None
 
     try:
@@ -599,35 +597,35 @@ def render_gaze_visualizations(
     blink_aggregations: dict[Aggregation, npt.NDArray[np.bool_]] = {}
 
     for viz in visualizations:
-        if viz._aggregation not in aggregations:
-            aggregations[viz._aggregation] = viz._aggregation.apply(gazes)
-            offset_aggregations[viz._aggregation] = viz._aggregation.apply(offset_gazes)
-            worn_aggregations[viz._aggregation] = viz._aggregation.apply(worns)
+        aggregation = viz.aggregation
+        if aggregation not in aggregations:
+            aggregations[aggregation] = aggregation.apply(gazes)
+            offset_aggregations[aggregation] = aggregation.apply(offset_gazes)
+            worn_aggregations[aggregation] = aggregation.apply(worns)
             if blink_flags is not None:
-                blink_aggregations[viz._aggregation] = (
-                    viz._aggregation.apply(blink_flags) >= 0.5
-                )
+                # A frame counts as blinking only if most of its samples do.
+                blink_aggregations[aggregation] = aggregation.apply(blink_flags) > 0.5
 
         aggregation_dict = offset_aggregations if viz.use_offset else aggregations
-        if len(aggregation_dict[viz._aggregation]) == 0:
+        if len(aggregation_dict[aggregation]) == 0:
             continue
 
-        renderable_mask = np.array([False] * len(aggregation_dict[viz._aggregation]))
+        renderable_mask = np.array([False] * len(aggregation_dict[aggregation]))
         if viz.show_when_worn:
-            mask = worn_aggregations[viz._aggregation] >= 128
+            mask = worn_aggregations[aggregation] >= 128
             renderable_mask = renderable_mask | mask
 
         if viz.show_when_not_worn:
-            mask = worn_aggregations[viz._aggregation] < 128
+            mask = worn_aggregations[aggregation] < 128
             renderable_mask = renderable_mask | mask
 
         blinking = (
-            blink_aggregations[viz._aggregation][renderable_mask]
-            if viz._aggregation in blink_aggregations
+            blink_aggregations[aggregation][renderable_mask]
+            if aggregation in blink_aggregations
             else None
         )
 
-        render_gazes = aggregation_dict[viz._aggregation][renderable_mask]
+        render_gazes = aggregation_dict[aggregation][renderable_mask]
         if blinking is None:
             viz.render(painter, render_gazes)
             continue

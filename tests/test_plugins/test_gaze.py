@@ -17,8 +17,11 @@ from pupil_labs.neon_player.plugins.gaze import (
     GazeDataPlugin,
     _prepare_gaze_export,
     apply_offset,
+    get_blink_flags,
+    render_gaze_visualizations,
 )
 from tests.mocks import (
+    MockBlinks,
     mock_gaze_timeseries,
     mock_scene_timeseries,
     mock_worn_timeseries,
@@ -205,15 +208,6 @@ def test_aggregation_points(
     np.testing.assert_array_equal(result, expected)
 
 
-class _MockBlinks:
-    def __init__(self, start_time: list[int], stop_time: list[int]) -> None:
-        self.start_time = np.array(start_time, dtype=np.int64)
-        self.stop_time = np.array(stop_time, dtype=np.int64)
-
-    def __len__(self) -> int:
-        return len(self.start_time)
-
-
 class _MockScene:
     width = 1600
     height = 1200
@@ -254,7 +248,7 @@ def test_gaze_viz_uses_blink_color_only_when_blinks_plugin_enabled(
             [50.0, 50.0, 50.0],
             [50.0, 50.0, 50.0],
         ),
-        blinks=_MockBlinks([100], [180]),
+        blinks=MockBlinks([100], [180]),
     )
     monkeypatch.setattr(
         type(recording), "scene", property(lambda _self: _MockScene([0, 100, 200]))
@@ -311,7 +305,7 @@ def test_gaze_raw_aggregation_splits_blinking_and_non_blinking_samples(
 ) -> None:
     recording = mock_neon_recording(
         gaze=mock_gaze_timeseries([10, 60], [30.0, 90.0], [50.0, 50.0]),
-        blinks=_MockBlinks([50], [90]),
+        blinks=MockBlinks([50], [90]),
     )
     monkeypatch.setattr(
         type(recording), "scene", property(lambda _self: _MockScene([0, 100]))
@@ -356,11 +350,75 @@ def test_blink_color_widget_visible_only_when_blinks_plugin_enabled(
     assert label.isHidden()
 
     monkeypatch.setitem(qapp.plugins_by_class, "BlinksPlugin", BlinksPlugin())
-    viz.blink_visibility_changed.emit()
+    qapp.plugins_toggled.emit()
     assert not widget.isHidden()
     assert not label.isHidden()
 
     monkeypatch.delitem(qapp.plugins_by_class, "BlinksPlugin")
-    viz.blink_visibility_changed.emit()
+    qapp.plugins_toggled.emit()
     assert widget.isHidden()
     assert label.isHidden()
+
+
+def test_get_blink_flags_includes_blink_start_and_excludes_blink_stop(
+    qapp: "MockNeonPlayerApp",
+    mock_neon_recording: Callable[..., NeonRecording],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording = mock_neon_recording(blinks=MockBlinks([100], [200]))
+    monkeypatch.setitem(qapp.plugins_by_class, "BlinksPlugin", BlinksPlugin())
+
+    flags = get_blink_flags(recording, np.array([99, 100, 199, 200], dtype=np.int64))
+
+    assert flags is not None
+    assert flags.tolist() == [False, True, True, False]
+
+
+def test_get_blink_flags_none_when_blinks_plugin_disabled(
+    qapp: "MockNeonPlayerApp",
+    mock_neon_recording: Callable[..., NeonRecording],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording = mock_neon_recording(blinks=MockBlinks([100], [200]))
+    monkeypatch.delitem(qapp.plugins_by_class, "BlinksPlugin", raising=False)
+
+    assert get_blink_flags(recording, np.array([150], dtype=np.int64)) is None
+
+
+@pytest.mark.parametrize("aggregation", [Aggregation.Mean, Aggregation.Median])
+@pytest.mark.parametrize(
+    ("blink_flags", "expected_during_blink"),
+    [
+        ([True, False], False),
+        ([True, True, False], True),
+    ],
+)
+def test_render_gaze_visualizations_requires_blink_majority(
+    aggregation: Aggregation,
+    blink_flags: list[bool],
+    expected_during_blink: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    viz = CircleViz()
+    viz.aggregation = aggregation
+    calls: list[tuple[int, bool]] = []
+    monkeypatch.setattr(
+        viz,
+        "render",
+        lambda _painter, gazes, during_blink=False: calls.append(
+            (len(gazes), during_blink)
+        ),
+    )
+    gazes = np.full((len(blink_flags), 2), 50.0)
+
+    render_gaze_visualizations(
+        QPainter(),
+        [viz],
+        gazes,
+        gazes,
+        np.full(len(blink_flags), 255.0),
+        np.array(blink_flags),
+    )
+
+    assert (1, expected_during_blink) in calls
+    assert (1, not expected_during_blink) not in calls

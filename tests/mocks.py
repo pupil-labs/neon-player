@@ -7,6 +7,17 @@ from pupil_labs.neon_recording.timeseries.gaze import GazeArray
 from pupil_labs.neon_recording.timeseries.worn import WornArray
 
 
+class MockBlinks:
+    """Minimal stand-in for `NeonRecording.blinks` with start and stop times."""
+
+    def __init__(self, start_time: list[int], stop_time: list[int]) -> None:
+        self.start_time = np.array(start_time, dtype=np.int64)
+        self.stop_time = np.array(stop_time, dtype=np.int64)
+
+    def __len__(self) -> int:
+        return len(self.start_time)
+
+
 def mock_event_timeseries(
     events_dict: dict[str, list[int]], sort: bool = True
 ) -> EventArray:
