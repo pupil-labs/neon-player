@@ -109,6 +109,7 @@ class SettingsPanel(QScrollArea):
         search.setClearButtonEnabled(True)
         search.setStyleSheet("""
             QLineEdit#SidebarSearchInput {
+                margin-left: 10px;
                 height: 26px;
                 padding: 0 8px;
                 border-radius: 5px;
@@ -121,13 +122,6 @@ class SettingsPanel(QScrollArea):
                 background-color: #2b3033;
             }
         """)
-        plugin_list_layout = self.plugin_list_widget.layout()
-        if isinstance(plugin_list_layout, QVBoxLayout):
-            plugin_list_layout.removeWidget(search)
-            search_row = QHBoxLayout()
-            search_row.setContentsMargins(8, 0, 8, 0)
-            search_row.addWidget(search)
-            plugin_list_layout.insertLayout(0, search_row)
         search.installEventFilter(self)
         self.setMinimumSize(400, 100)
 
