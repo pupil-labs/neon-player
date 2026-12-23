@@ -210,3 +210,21 @@ def test_plugin_selector_shortcut_registered_in_tools_menu(
 
     shortcuts = window.shortcut_manager.collect_shortcuts([])
     assert shortcuts["Tools"]["Plugins"].keys == [QKeySequence("Ctrl+P")]
+
+
+def test_toggle_sidebar_action_and_shortcut(qtbot: QtBot) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    action = window.get_action("&Tools/Toggle &sidebar")
+    assert action.shortcut() == QKeySequence("Ctrl+S")
+    assert not action.isEnabled()
+
+    shortcuts = window.shortcut_manager.collect_shortcuts([])
+    assert shortcuts["Tools"]["Toggle sidebar"].keys == [QKeySequence("Ctrl+S")]
+
+    window.show()
+    window.settings_dock.show()
+    window.toggle_sidebar()
+    assert window.settings_dock.isHidden()
+    window.toggle_sidebar()
+    assert not window.settings_dock.isHidden()

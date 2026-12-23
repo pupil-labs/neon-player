@@ -563,6 +563,9 @@ class MainWindow(QMainWindow):
         plugins_action = self.register_action(
             "&Tools/&Plugins", "Ctrl+P", self.open_plugin_selector
         )
+        toggle_sidebar_action = self.register_action(
+            "&Tools/Toggle &sidebar", "Ctrl+S", self.toggle_sidebar
+        )
         reset_docks_action = self.register_action(
             "&Tools/&Reset docks", None, self.reset_docks
         )
@@ -617,6 +620,7 @@ class MainWindow(QMainWindow):
         self.recording_actions = [
             *self.playback_actions,
             plugins_action,
+            toggle_sidebar_action,
             reset_docks_action,
             reset_view_action,
             browse_recording_action,
@@ -647,6 +651,9 @@ class MainWindow(QMainWindow):
 
     def open_plugin_selector(self) -> None:
         self.settings_panel.open_plugin_selector()
+
+    def toggle_sidebar(self) -> None:
+        self.settings_dock.setVisible(not self.settings_dock.isVisible())
 
     def reset_docks(self) -> None:
         docks_and_areas = {
