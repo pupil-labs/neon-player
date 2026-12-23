@@ -26,6 +26,7 @@ from pupil_labs.neon_player.utilities import (
     cart_to_spherical,
     find_ranged_index,
     get_scene_intrinsics,
+    match_time_indices,
     unproject_points,
 )
 
@@ -76,6 +77,10 @@ class Aggregation(enum.Enum):
             return v.reshape(-1)
 
 
+def _is_sorted(timestamps: npt.NDArray[np.int64]) -> bool:
+    return bool(np.all(timestamps[1:] >= timestamps[:-1]))
+
+
 class GazeDataPlugin(neon_player.Plugin):
     label = "Gaze Data"
     offset_changed = Signal()
@@ -87,6 +92,8 @@ class GazeDataPlugin(neon_player.Plugin):
         self._offset_x = 0.0
         self._offset_y = 0.0
         self.worn_data: WornTimeseries | None = None
+        self._worn_times_sorted = False
+        self._gaze_times_sorted = False
 
         self._visualizations: list[GazeVisualization] = [
             CircleViz(),
@@ -98,8 +105,16 @@ class GazeDataPlugin(neon_player.Plugin):
         for viz in self._visualizations:
             viz.on_recording_loaded(recording)
 
+        # Binary search needs sorted timestamps, which multi-part recordings
+        # don't guarantee; per-frame lookups fall back to slower paths otherwise.
+        try:
+            self._gaze_times_sorted = _is_sorted(recording.gaze.time)
+        except NeonRecording.SensorError:
+            self._gaze_times_sorted = False
+
         try:
             self.worn_data = recording.worn
+            self._worn_times_sorted = _is_sorted(self.worn_data.time)
 
             worn_on = self.worn_data.worn // 255
             worn_on = np.concatenate([[0], worn_on])
@@ -156,18 +171,30 @@ class GazeDataPlugin(neon_player.Plugin):
         if scene_idx < 0:
             scene_idx = self.get_scene_idx_for_time()
 
-        gaze_start_time = recording.scene[scene_idx].time
-        after_mask = recording.gaze.time >= gaze_start_time
+        # Gaze samples from this scene frame's start until the next frame starts
+        scene_times = recording.scene.time
+        gaze_times = recording.gaze.time
+        start_time = scene_times[scene_idx]
+        is_last_frame = scene_idx >= len(recording.scene) - 1
+        stop_time = None if is_last_frame else scene_times[scene_idx + 1]
 
-        if scene_idx < len(recording.scene) - 1:
-            gaze_end_ts = recording.scene[scene_idx + 1].time
-            before_mask = recording.gaze.time < gaze_end_ts
-            time_mask = after_mask & before_mask
-        else:
-            time_mask = after_mask
+        if not self._gaze_times_sorted:
+            time_mask = gaze_times >= start_time
+            if stop_time is not None:
+                time_mask &= gaze_times < stop_time
+
+            # TODO(type-checking): Neon Recording types mask indexing as a record.
+            return recording.gaze[time_mask]  # type: ignore[return-value]
+
+        start = np.searchsorted(gaze_times, start_time, side="left")
+        stop = (
+            len(gaze_times)
+            if stop_time is None
+            else np.searchsorted(gaze_times, stop_time, side="left")
+        )
 
         # TODO(type-checking): Neon Recording leaves Timeseries.data untyped.
-        return recording.gaze[time_mask]  # type: ignore[no-any-return]
+        return recording.gaze.data[start:stop]  # type: ignore[no-any-return]
 
     def get_worns(
         self, samples: GazeArray, time_in_recording: int
@@ -176,10 +203,17 @@ class GazeDataPlugin(neon_player.Plugin):
             if self.worn_data is None:
                 raise ValueError("No worn data available")
 
-            # TODO(type-checking): Neon Recording mistypes its timestamp arrays.
-            worns: npt.NDArray[np.float64 | np.int64] = self.worn_data.sample(
-                samples.time  # type: ignore[arg-type]
-            ).worn
+            if not self._worn_times_sorted:
+                raise ValueError("Worn timestamps are not sorted")
+
+            worn_indices = match_time_indices(samples.time, self.worn_data.time)
+            if np.any(worn_indices < 0):
+                raise ValueError("No matching worn data")
+
+            # TODO(type-checking): Neon Recording mistypes its field arrays.
+            worns: npt.NDArray[np.float64 | np.int64] = self.worn_data.worn[
+                worn_indices
+            ]  # type: ignore[assignment]
         except Exception:  # noqa: BLE001
             if self.worn_data is not None and len(samples) > 0:
                 logger.debug(

@@ -48,7 +48,7 @@ class SceneRendererPlugin(Plugin):
             )
             return
 
-        scene_frame = recording.scene.sample([time_in_recording], method="backward")[0]
+        scene_frame = recording.scene[self.get_scene_idx_for_time(time_in_recording)]
         frame_img = cv2.convertScaleAbs(
             scene_frame.bgr, alpha=self._contrast, beta=self._brightness
         )

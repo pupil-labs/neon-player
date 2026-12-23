@@ -21,7 +21,7 @@ from pupil_labs.neon_player.plugins.surface_tracking.tracked_surface import (
     TrackedSurface,
 )
 from pupil_labs.neon_player.plugins.surface_tracking.ui import MarkerEditWidget
-from tests.mocks import MockBlinks, mock_gaze_timeseries
+from tests.mocks import MockBlinks, mock_gaze_timeseries, mock_worn_timeseries
 
 if TYPE_CHECKING:
     from tests.conftest import MockNeonPlayerApp
@@ -262,9 +262,10 @@ def test_surface_preview_filters_worn_and_splits_blinking_gaze(
     )
 
     gaze_plugin = GazeDataPlugin()
-    gaze_plugin.worn_data = SimpleNamespace(  # type: ignore[assignment]
-        sample=lambda _times: SimpleNamespace(worn=np.array([255.0, 0.0, 255.0]))
+    gaze_plugin.worn_data = mock_worn_timeseries(  # type: ignore[assignment]
+        np.array([10, 20, 30]), worn=np.array([255.0, 0.0, 255.0])
     )
+    gaze_plugin._worn_times_sorted = True
     monkeypatch.setattr(
         gaze_plugin,
         "get_gazes_for_scene",

@@ -287,8 +287,9 @@ class SurfaceTrackingPlugin(Plugin):
         if frame_idx < 0:
             return
 
-        scene_frame = recording.scene.sample([time_in_recording])[0]
-        if abs(time_in_recording - scene_frame.time) / 1e9 > 1 / 30:
+        nearest_idx = self.get_scene_idx_for_time(time_in_recording, method="nearest")
+        nearest_time = recording.scene.time[nearest_idx]
+        if abs(time_in_recording - nearest_time) / 1e9 > 1 / 30:
             return
 
         # Render markers
