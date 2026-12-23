@@ -103,11 +103,11 @@ class SettingsPanel(QScrollArea):
         self.plugin_list_widget = ExpanderList(parent=self)
         self.plugin_list_widget.setContentsMargins(0, 0, 0, 0)
         self.plugin_list_widget.searchbar_visibility = False
-        search = self.plugin_list_widget.search_widget
-        search.setObjectName("SidebarSearchInput")
-        search.setPlaceholderText("Search sidebar plugins...")
-        search.setClearButtonEnabled(True)
-        search.setStyleSheet("""
+        self.search_input = self.plugin_list_widget.search_widget
+        self.search_input.setObjectName("SidebarSearchInput")
+        self.search_input.setPlaceholderText("Search sidebar plugins...")
+        self.search_input.setClearButtonEnabled(True)
+        self.search_input.setStyleSheet("""
             QLineEdit#SidebarSearchInput {
                 margin-left: 10px;
                 height: 26px;
@@ -122,7 +122,7 @@ class SettingsPanel(QScrollArea):
                 background-color: #2b3033;
             }
         """)
-        search.installEventFilter(self)
+        self.search_input.installEventFilter(self)
         self.setMinimumSize(400, 100)
 
         self.plugin_class_expanders: dict[str, Expander] = {}
@@ -142,30 +142,35 @@ class SettingsPanel(QScrollArea):
         self.content_layout.insertWidget(1, self.plugins_form)
 
     def on_recording_unloaded(self) -> None:
-        self.plugin_list_widget.search_widget.clear()
-        self.plugin_list_widget.searchbar_visibility = False
+        self.hide_searchbar()
         if self.plugins_form is not None:
             self.content_layout.removeWidget(self.plugins_form)
             self.plugins_form.deleteLater()
             self.plugins_form = None
 
-    def focus_search(self) -> None:
+    def show_searchbar(self) -> None:
         self.plugin_list_widget.searchbar_visibility = True
-        search = self.plugin_list_widget.search_widget
-        search.setFocus()
-        search.selectAll()
+
+    def hide_searchbar(self) -> None:
+        """Hide the search bar and clear its text so no plugins stay filtered out."""
+        self.search_input.clear()
+        self.plugin_list_widget.searchbar_visibility = False
+
+    def focus_search(self) -> None:
+        self.show_searchbar()
+        # setFocus() does not scroll a QScrollArea to the focused widget.
+        self.ensureWidgetVisible(self.search_input)
+        self.search_input.setFocus()
+        self.search_input.selectAll()
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if (
-            watched is self.plugin_list_widget.search_widget
-            and event.type() == QEvent.Type.KeyPress
-        ):
+        if watched is self.search_input and event.type() == QEvent.Type.KeyPress:
             assert isinstance(event, QKeyEvent)
             if event.key() == Qt.Key.Key_Escape:
-                if self.plugin_list_widget.search_widget.text():
-                    self.plugin_list_widget.search_widget.clear()
+                if self.search_input.text():
+                    self.search_input.clear()
                 else:
-                    self.plugin_list_widget.searchbar_visibility = False
+                    self.hide_searchbar()
                 return True
         return super().eventFilter(watched, event)
 

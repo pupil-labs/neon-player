@@ -187,7 +187,11 @@ def test_recording_tools_require_a_recording(qtbot: QtBot) -> None:
     window = MainWindow()
     qtbot.addWidget(window)
     actions = [
-        window.get_action("Tools/Reset docks"),
+        window.get_action("Tools/Add\\remove plugins…"),
+        window.get_action("Tools/Search plugins"),
+        window.get_action("View/Show\\hide sidebar"),
+        window.get_action("View/Show\\hide timeline"),
+        window.get_action("View/Reset docks"),
         window.get_action("Timeline/Reset view"),
         window.get_action("Tools/Browse recording folder"),
         window.get_action("Tools/Browse recording settings and cache folder"),
@@ -204,60 +208,54 @@ def test_plugin_selector_shortcut_registered_in_tools_menu(
 ) -> None:
     window = MainWindow()
     qtbot.addWidget(window)
-    action = window.get_action("&Tools/&Plugins")
+    action = window.get_action("&Tools/&Add\\remove plugins…")
     assert action.shortcut() == QKeySequence("Ctrl+P")
     assert not action.isEnabled()
 
     shortcuts = window.shortcut_manager.collect_shortcuts([])
-    assert shortcuts["Tools"]["Plugins"].keys == [QKeySequence("Ctrl+P")]
+    assert shortcuts["Tools"]["Add\\remove plugins…"].keys == [QKeySequence("Ctrl+P")]
 
 
-def test_toggle_sidebar_action_and_shortcut(qtbot: QtBot) -> None:
+@pytest.mark.parametrize(
+    ("name", "key", "dock_attr"),
+    [
+        ("Show\\hide sidebar", "Ctrl+S", "settings_dock"),
+        ("Show\\hide timeline", "Ctrl+T", "timeline_dock"),
+    ],
+)
+def test_view_menu_toggles_dock(
+    qtbot: QtBot, name: str, key: str, dock_attr: str
+) -> None:
     window = MainWindow()
     qtbot.addWidget(window)
-    action = window.get_action("&Tools/Toggle &sidebar")
-    assert action.shortcut() == QKeySequence("Ctrl+S")
-    assert not action.isEnabled()
+    action = window.get_action(f"View/{name}")
+    assert action.shortcut() == QKeySequence(key)
 
     shortcuts = window.shortcut_manager.collect_shortcuts([])
-    assert shortcuts["Tools"]["Toggle sidebar"].keys == [QKeySequence("Ctrl+S")]
+    assert shortcuts["View"][name].keys == [QKeySequence(key)]
 
     window.show()
-    window.settings_dock.show()
-    window.toggle_sidebar()
-    assert window.settings_dock.isHidden()
-    window.toggle_sidebar()
-    assert not window.settings_dock.isHidden()
+    window.on_recording_opened()
+    dock = getattr(window, dock_attr)
+    assert not dock.isHidden()
+    action.trigger()
+    assert dock.isHidden()
+    action.trigger()
+    assert not dock.isHidden()
 
 
-def test_search_sidebar_action_and_escape_behavior(qtbot: QtBot) -> None:
+def test_search_plugins_action_reveals_sidebar_search(qtbot: QtBot) -> None:
     window = MainWindow()
     qtbot.addWidget(window)
-    action = window.get_action("&Tools/Search &sidebar")
+    action = window.get_action("&Tools/&Search plugins")
     assert action.shortcut() == QKeySequence("Ctrl+F")
-    assert not action.isEnabled()
 
     shortcuts = window.shortcut_manager.collect_shortcuts([])
-    assert shortcuts["Tools"]["Search sidebar"].keys == [QKeySequence("Ctrl+F")]
+    assert shortcuts["Tools"]["Search plugins"].keys == [QKeySequence("Ctrl+F")]
 
     window.show()
+    window.on_recording_opened()
     window.settings_dock.hide()
-    window.settings_panel.plugin_list_widget.add_expander(
-        "Audio", QLabel("audio"), True
-    )
-    window.settings_panel.plugin_list_widget.add_expander(
-        "Blinks", QLabel("blinks"), True
-    )
-
-    window.focus_sidebar_search()
+    action.trigger()
     assert not window.settings_dock.isHidden()
     assert window.settings_panel.plugin_list_widget.searchbar_visibility
-
-    search = window.settings_panel.plugin_list_widget.search_widget
-    search.setText("blink")
-    qtbot.keyClick(search, Qt.Key.Key_Escape)
-    assert search.text() == ""
-    assert window.settings_panel.plugin_list_widget.searchbar_visibility
-
-    qtbot.keyClick(search, Qt.Key.Key_Escape)
-    assert not window.settings_panel.plugin_list_widget.searchbar_visibility

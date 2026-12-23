@@ -561,7 +561,7 @@ class MainWindow(QMainWindow):
 
         self.register_action("&Tools/&Console", "Ctrl+Alt+c", self.console_window.show)
         plugins_action = self.register_action(
-            "&Tools/Toggle &plugins", "Ctrl+P", self.open_plugin_selector
+            "&Tools/&Add\\remove plugins…", "Ctrl+P", self.open_plugin_selector
         )
         search_sidebar_action = self.register_action(
             "&Tools/&Search plugins", "Ctrl+F", self.focus_sidebar_search
