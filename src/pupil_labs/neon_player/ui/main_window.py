@@ -561,10 +561,10 @@ class MainWindow(QMainWindow):
 
         self.register_action("&Tools/&Console", "Ctrl+Alt+c", self.console_window.show)
         plugins_action = self.register_action(
-            "&Tools/&Plugins", "Ctrl+P", self.open_plugin_selector
+            "&Tools/&Add\\remove plugins…", "Ctrl+P", self.open_plugin_selector
         )
-        reset_docks_action = self.register_action(
-            "&Tools/&Reset docks", None, self.reset_docks
+        search_sidebar_action = self.register_action(
+            "&Tools/&Search plugins", "Ctrl+F", self.focus_sidebar_search
         )
         browse_recording_action = self.register_action(
             "&Tools/&Browse recording folder", None, self.on_show_recording_folder
@@ -573,6 +573,16 @@ class MainWindow(QMainWindow):
             "&Tools/Browse recording &settings and cache folder",
             None,
             self.on_show_recording_cache,
+        )
+
+        toggle_sidebar_action = self.register_action(
+            "&View/Show\\hide &sidebar", "Ctrl+S", self.toggle_sidebar
+        )
+        toggle_timeline_action = self.register_action(
+            "&View/Show\\hide &timeline", "Ctrl+T", self.toggle_timeline
+        )
+        reset_docks_action = self.register_action(
+            "&View/&Reset docks", None, self.reset_docks
         )
 
         self.playback_actions = [
@@ -617,6 +627,9 @@ class MainWindow(QMainWindow):
         self.recording_actions = [
             *self.playback_actions,
             plugins_action,
+            toggle_sidebar_action,
+            toggle_timeline_action,
+            search_sidebar_action,
             reset_docks_action,
             reset_view_action,
             browse_recording_action,
@@ -647,6 +660,16 @@ class MainWindow(QMainWindow):
 
     def open_plugin_selector(self) -> None:
         self.settings_panel.open_plugin_selector()
+
+    def focus_sidebar_search(self) -> None:
+        self.settings_dock.show()
+        self.settings_panel.focus_search()
+
+    def toggle_sidebar(self) -> None:
+        self.settings_dock.setVisible(not self.settings_dock.isVisible())
+
+    def toggle_timeline(self) -> None:
+        self.timeline_dock.setVisible(not self.timeline_dock.isVisible())
 
     def reset_docks(self) -> None:
         docks_and_areas = {
