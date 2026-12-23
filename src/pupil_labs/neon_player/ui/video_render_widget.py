@@ -106,17 +106,17 @@ class ScalingWidget(QOpenGLWidget):
         painter.end()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
+        # Fit before super(): QOpenGLWidget.resizeEvent calls resizeGL and then
+        # paints synchronously, so a fit after super() or in resizeGL comes too late
+        # or is skipped while the widget is hidden or uninitialized.
+        self.fit_rect()
         super().resizeEvent(event)
-        self.adjust_size()
         for child in self.children():
             assert isinstance(child, QWidget), "Scaling widget children must be widgets"
             self.update_child_position(child)
 
-    def resizeGL(self, w: int, h: int) -> None:
-        super().resizeGL(w, h)
-        self.fit_rect()
-
     def adjust_size(self) -> None:
+        """Refit and schedule a repaint after `source_size` changes."""
         app = neon_player.instance()
         if app.recording is None:
             return
@@ -181,14 +181,12 @@ class VideoRenderWidget(ScalingWidget):
         assert height is not None, "Scene height is required when loading a recording"
         self.source_size = QSize(width, height)
         self.adjust_size()
-        self.repaint()
 
     def set_time_in_recording(self, ts: int) -> None:
         self.ts = ts
         self.repaint()
 
     def paintEvent(self, event: QPaintEvent) -> None:
-        self.fit_rect()
         super().paintEvent(event)
         painter = QPainter(self)
         self.transform_painter(painter)
