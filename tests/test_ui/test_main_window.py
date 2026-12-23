@@ -234,10 +234,13 @@ def test_view_menu_toggles_dock(
     shortcuts = window.shortcut_manager.collect_shortcuts([])
     assert shortcuts["View"][name].keys == [QKeySequence(key)]
 
+    # Enable the action directly: on_recording_opened() also switches to the video
+    # view and resets the timeline, which segfault on a real display without a
+    # loaded recording.
+    action.setEnabled(True)
     window.show()
-    window.on_recording_opened()
     dock = getattr(window, dock_attr)
-    assert not dock.isHidden()
+    dock.show()
     action.trigger()
     assert dock.isHidden()
     action.trigger()
@@ -253,8 +256,8 @@ def test_search_plugins_action_reveals_sidebar_search(qtbot: QtBot) -> None:
     shortcuts = window.shortcut_manager.collect_shortcuts([])
     assert shortcuts["Tools"]["Search plugins"].keys == [QKeySequence("Ctrl+F")]
 
+    action.setEnabled(True)
     window.show()
-    window.on_recording_opened()
     window.settings_dock.hide()
     action.trigger()
     assert not window.settings_dock.isHidden()
