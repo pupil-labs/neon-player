@@ -112,13 +112,17 @@ class ScalingWidget(QOpenGLWidget):
             assert isinstance(child, QWidget), "Scaling widget children must be widgets"
             self.update_child_position(child)
 
+    def resizeGL(self, w: int, h: int) -> None:
+        super().resizeGL(w, h)
+        self.fit_rect()
+
     def adjust_size(self) -> None:
         app = neon_player.instance()
         if app.recording is None:
             return
 
         self.fit_rect()
-        self.repaint()
+        self.update()
 
     def fit_rect(self, source_size: QSize | None = None) -> None:
         if source_size is not None:
@@ -184,6 +188,7 @@ class VideoRenderWidget(ScalingWidget):
         self.repaint()
 
     def paintEvent(self, event: QPaintEvent) -> None:
+        self.fit_rect()
         super().paintEvent(event)
         painter = QPainter(self)
         self.transform_painter(painter)
