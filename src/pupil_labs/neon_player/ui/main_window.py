@@ -566,6 +566,9 @@ class MainWindow(QMainWindow):
         toggle_sidebar_action = self.register_action(
             "&Tools/Toggle &sidebar", "Ctrl+S", self.toggle_sidebar
         )
+        search_sidebar_action = self.register_action(
+            "&Tools/Search &sidebar", "Ctrl+F", self.focus_sidebar_search
+        )
         reset_docks_action = self.register_action(
             "&Tools/&Reset docks", None, self.reset_docks
         )
@@ -621,6 +624,7 @@ class MainWindow(QMainWindow):
             *self.playback_actions,
             plugins_action,
             toggle_sidebar_action,
+            search_sidebar_action,
             reset_docks_action,
             reset_view_action,
             browse_recording_action,
@@ -654,6 +658,10 @@ class MainWindow(QMainWindow):
 
     def toggle_sidebar(self) -> None:
         self.settings_dock.setVisible(not self.settings_dock.isVisible())
+
+    def focus_sidebar_search(self) -> None:
+        self.settings_dock.show()
+        self.settings_panel.focus_search()
 
     def reset_docks(self) -> None:
         docks_and_areas = {

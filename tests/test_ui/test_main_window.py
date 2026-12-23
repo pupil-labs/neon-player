@@ -228,3 +228,36 @@ def test_toggle_sidebar_action_and_shortcut(qtbot: QtBot) -> None:
     assert window.settings_dock.isHidden()
     window.toggle_sidebar()
     assert not window.settings_dock.isHidden()
+
+
+def test_search_sidebar_action_and_escape_behavior(qtbot: QtBot) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    action = window.get_action("&Tools/Search &sidebar")
+    assert action.shortcut() == QKeySequence("Ctrl+F")
+    assert not action.isEnabled()
+
+    shortcuts = window.shortcut_manager.collect_shortcuts([])
+    assert shortcuts["Tools"]["Search sidebar"].keys == [QKeySequence("Ctrl+F")]
+
+    window.show()
+    window.settings_dock.hide()
+    window.settings_panel.plugin_list_widget.add_expander(
+        "Audio", QLabel("audio"), True
+    )
+    window.settings_panel.plugin_list_widget.add_expander(
+        "Blinks", QLabel("blinks"), True
+    )
+
+    window.focus_sidebar_search()
+    assert not window.settings_dock.isHidden()
+    assert window.settings_panel.plugin_list_widget.searchbar_visibility
+
+    search = window.settings_panel.plugin_list_widget.search_widget
+    search.setText("blink")
+    qtbot.keyClick(search, Qt.Key.Key_Escape)
+    assert search.text() == ""
+    assert window.settings_panel.plugin_list_widget.searchbar_visibility
+
+    qtbot.keyClick(search, Qt.Key.Key_Escape)
+    assert not window.settings_panel.plugin_list_widget.searchbar_visibility

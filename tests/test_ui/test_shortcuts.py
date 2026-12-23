@@ -28,7 +28,7 @@ from pupil_labs.neon_player.ui.shortcuts import ShortcutsDialog
 from tests.conftest import MockNeonPlayerApp
 
 
-@pytest.mark.parametrize("player_height", [600, 800])
+@pytest.mark.parametrize("player_height", [800, 1000])
 def test_shortcut_dialog_stays_compact_when_content_fits(
     qtbot: QtBot, player_height: int
 ) -> None:

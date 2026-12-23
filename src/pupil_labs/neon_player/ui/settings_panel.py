@@ -1,7 +1,8 @@
 from datetime import UTC, datetime
 
 from pupil_labs.neon_recording import NeonRecording
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -102,6 +103,32 @@ class SettingsPanel(QScrollArea):
         self.plugin_list_widget = ExpanderList(parent=self)
         self.plugin_list_widget.setContentsMargins(0, 0, 0, 0)
         self.plugin_list_widget.searchbar_visibility = False
+        search = self.plugin_list_widget.search_widget
+        search.setObjectName("SidebarSearchInput")
+        search.setPlaceholderText("Search sidebar plugins...")
+        search.setClearButtonEnabled(True)
+        search.setStyleSheet("""
+            QLineEdit#SidebarSearchInput {
+                height: 26px;
+                padding: 0 8px;
+                border-radius: 5px;
+                border: 1px solid #4a5054;
+                background-color: #262b2d;
+                color: #fff;
+            }
+            QLineEdit#SidebarSearchInput:focus {
+                border-color: #6d7be0;
+                background-color: #2b3033;
+            }
+        """)
+        plugin_list_layout = self.plugin_list_widget.layout()
+        if isinstance(plugin_list_layout, QVBoxLayout):
+            plugin_list_layout.removeWidget(search)
+            search_row = QHBoxLayout()
+            search_row.setContentsMargins(8, 0, 8, 0)
+            search_row.addWidget(search)
+            plugin_list_layout.insertLayout(0, search_row)
+        search.installEventFilter(self)
         self.setMinimumSize(400, 100)
 
         self.plugin_class_expanders: dict[str, Expander] = {}
@@ -121,10 +148,32 @@ class SettingsPanel(QScrollArea):
         self.content_layout.insertWidget(1, self.plugins_form)
 
     def on_recording_unloaded(self) -> None:
+        self.plugin_list_widget.search_widget.clear()
+        self.plugin_list_widget.searchbar_visibility = False
         if self.plugins_form is not None:
             self.content_layout.removeWidget(self.plugins_form)
             self.plugins_form.deleteLater()
             self.plugins_form = None
+
+    def focus_search(self) -> None:
+        self.plugin_list_widget.searchbar_visibility = True
+        search = self.plugin_list_widget.search_widget
+        search.setFocus()
+        search.selectAll()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if (
+            watched is self.plugin_list_widget.search_widget
+            and event.type() == QEvent.Type.KeyPress
+        ):
+            assert isinstance(event, QKeyEvent)
+            if event.key() == Qt.Key.Key_Escape:
+                if self.plugin_list_widget.search_widget.text():
+                    self.plugin_list_widget.search_widget.clear()
+                else:
+                    self.plugin_list_widget.searchbar_visibility = False
+                return True
+        return super().eventFilter(watched, event)
 
     def open_plugin_selector(self) -> None:
         if self.plugins_form is not None:
